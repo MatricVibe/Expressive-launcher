@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -55,6 +56,9 @@ import androidx.core.graphics.drawable.toBitmap
 import com.example.expressivelauncher.ui.LocalFx
 import com.example.expressivelauncher.ui.LocalSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -70,6 +74,7 @@ object WallpaperGlass {
 
     fun invalidate() {
         image.value = null
+        WallpaperBlur.invalidate()
         generation.intValue++
     }
 
@@ -133,10 +138,12 @@ object WallpaperGlass {
 class Backdrop internal constructor(internal val layer: GraphicsLayer) {
     internal var origin by mutableStateOf(Offset.Zero)
     internal var recorded by mutableStateOf(false)
+    internal var captureVersion by mutableIntStateOf(0)
 
     /** Сколько стеклянных панелей сейчас читают снимок. 0 — источник рисуется напрямую, без лишней текстуры. */
     private var readers by mutableIntStateOf(0)
-    internal val needed: Boolean get() = readers > 0
+    private var captureHold by mutableIntStateOf(0)
+    internal val needed: Boolean get() = readers > 0 || captureHold > 0
 
     internal fun attach() { readers++ }
 
@@ -146,30 +153,122 @@ class Backdrop internal constructor(internal val layer: GraphicsLayer) {
      */
     internal var snapshot by mutableStateOf<ImageBitmap?>(null)
         private set
-    private var capturing = false
+    /** Мягко размытая копия снимка стола (1 раз на открытие меню): для плашек с blur + Liquid Glass. */
+    internal var blurredSnapshot by mutableStateOf<ImageBitmap?>(null)
+        private set
+    private val captureMutex = Mutex()
 
-    internal suspend fun captureIfNeeded() {
-        if (!recorded || snapshot != null || capturing) return
-        capturing = true
+    /**
+     * Делает свежий снимок стола ДО показа панели или при смене страницы, не сбрасывая старый снимок в null
+     * (стекло ни на один кадр не остаётся без фона).
+     */
+    internal suspend fun captureFresh() = captureMutex.withLock {
+        captureHold++
         try {
-            snapshot = runCatching { layer.toImageBitmap() }.getOrNull()
+            recorded = false
+            captureVersion++
+            androidx.compose.runtime.withFrameNanos { }
+            if (!recorded) androidx.compose.runtime.withFrameNanos { }
+            if (recorded) {
+                val bmp = readLayer()
+                if (bmp != null) {
+                    snapshot = bmp
+                    blurredSnapshot = withContext(Dispatchers.Default) { fastBlurSnapshot(bmp) }
+                }
+            }
         } finally {
-            capturing = false
+            captureHold--
         }
+    }
+
+    internal suspend fun captureIfNeeded() = captureMutex.withLock {
+        if (!recorded || snapshot != null || !needed) return@withLock
+        val bmp = readLayer()
+        if (recorded && readers > 0 && bmp != null) {
+            snapshot = bmp
+            blurredSnapshot = withContext(Dispatchers.Default) { fastBlurSnapshot(bmp) }
+        }
+    }
+
+    private suspend fun readLayer(): ImageBitmap? = try {
+        layer.toImageBitmap()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        android.util.Log.w("LiquidGlass", "desktop capture failed", failure)
+        null
     }
 
     internal fun detach() {
         if (readers > 0) {
             readers--
-            // Снимок остался без читателей: следующий кадр со стеклом должен записаться заново,
-            // иначе стекло показало бы устаревшую картинку (например, другую страницу стола)
             if (readers == 0) {
                 recorded = false
                 snapshot = null
+                blurredSnapshot = null
             }
         }
     }
 }
+
+/** Быстрое мягкое размытие снимка стола (уменьшение в 5 раз + 2 прохода box blur): ~1–2 мс один раз при открытии меню. */
+private fun fastBlurSnapshot(src: ImageBitmap): ImageBitmap? = runCatching {
+    val orig = src.asAndroidBitmap()
+    val sw = (orig.width / 5).coerceAtLeast(16)
+    val sh = (orig.height / 5).coerceAtLeast(16)
+    val soft = if (orig.config == android.graphics.Bitmap.Config.HARDWARE) {
+        orig.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+    } else orig
+    val small = android.graphics.Bitmap.createScaledBitmap(soft, sw, sh, true)
+        .let { if (it.isMutable) it else it.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }
+    val px = IntArray(sw * sh)
+    small.getPixels(px, 0, sw, 0, 0, sw, sh)
+    val r = 5
+    val tmp = IntArray(maxOf(sw, sh))
+    repeat(2) {
+        // Горизонтальный проход
+        for (y in 0 until sh) {
+            val row = y * sw
+            var a = 0; var rd = 0; var g = 0; var b = 0
+            for (i in -r..r) {
+                val c = px[row + i.coerceIn(0, sw - 1)]
+                a += (c ushr 24) and 0xFF; rd += (c ushr 16) and 0xFF; g += (c ushr 8) and 0xFF; b += c and 0xFF
+            }
+            val div = 2 * r + 1
+            for (x in 0 until sw) {
+                tmp[x] = ((a / div) shl 24) or ((rd / div) shl 16) or ((g / div) shl 8) or (b / div)
+                val outC = px[row + (x - r).coerceIn(0, sw - 1)]
+                val inC = px[row + (x + r + 1).coerceIn(0, sw - 1)]
+                a += ((inC ushr 24) and 0xFF) - ((outC ushr 24) and 0xFF)
+                rd += ((inC ushr 16) and 0xFF) - ((outC ushr 16) and 0xFF)
+                g += ((inC ushr 8) and 0xFF) - ((outC ushr 8) and 0xFF)
+                b += (inC and 0xFF) - (outC and 0xFF)
+            }
+            System.arraycopy(tmp, 0, px, row, sw)
+        }
+        // Вертикальный проход
+        for (x in 0 until sw) {
+            var a = 0; var rd = 0; var g = 0; var b = 0
+            for (i in -r..r) {
+                val c = px[i.coerceIn(0, sh - 1) * sw + x]
+                a += (c ushr 24) and 0xFF; rd += (c ushr 16) and 0xFF; g += (c ushr 8) and 0xFF; b += c and 0xFF
+            }
+            val div = 2 * r + 1
+            for (y in 0 until sh) {
+                tmp[y] = ((a / div) shl 24) or ((rd / div) shl 16) or ((g / div) shl 8) or (b / div)
+                val outC = px[(y - r).coerceIn(0, sh - 1) * sw + x]
+                val inC = px[(y + r + 1).coerceIn(0, sh - 1) * sw + x]
+                a += ((inC ushr 24) and 0xFF) - ((outC ushr 24) and 0xFF)
+                rd += ((inC ushr 16) and 0xFF) - ((outC ushr 16) and 0xFF)
+                g += ((inC ushr 8) and 0xFF) - ((outC ushr 8) and 0xFF)
+                b += (inC and 0xFF) - (outC and 0xFF)
+            }
+            for (y in 0 until sh) px[y * sw + x] = tmp[y]
+        }
+    }
+    small.setPixels(px, 0, sw, 0, 0, sw, sh)
+    small.asImageBitmap()
+}.getOrNull()
 
 @Composable
 fun rememberBackdrop(): Backdrop {
@@ -182,11 +281,13 @@ fun rememberBackdrop(): Backdrop {
  * Стекло, лежащее внутри источника, этот же [Backdrop] брать не должно: слой рисовал бы сам себя.
  */
 fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
-    .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
+    .onGloballyPositioned { backdrop.origin = it.localToWindow(Offset.Zero) }
     .drawWithContent {
-        // Стекло закрыто или его нет: записывать весь экран в отдельную текстуру незачем,
-        // иначе каждый кадр стола и шторки рисовался бы дважды
-        if (!backdrop.needed) {
+        // Читаем captureVersion, чтобы captureFresh() гарантированно вызывал перерисовку даже на неподвижном столе
+        @Suppress("UNUSED_VARIABLE")
+        val ver = backdrop.captureVersion
+        // Стекло закрыто или снимок уже записан: не гоняем весь экран через дополнительный слой на каждом кадре
+        if (!backdrop.needed || backdrop.recorded) {
             drawContent()
             return@drawWithContent
         }
@@ -258,13 +359,63 @@ fun Modifier.glassEdge(shape: Shape, colored: Boolean = false): Modifier {
     }
 }
 
-/** Размытие разрешено настройками, режимом энергосбережения и версией Android. */
+/**
+ * Стеклянная кромка растянутой плитки приложения (2×1 и т. п.): те же блики, что у значков, —
+ * ярче у верхнего-левого и нижнего-правого углов, к серединам сторон гаснут. В отличие от [glassEdge]
+ * не рисует жидкое стекло слоем по всему периметру: у 2×1 были видны «грани везде»,
+ * хотя обычные значки и виджеты подсвечены только на углах.
+ */
+@Composable
+fun Modifier.glassIconEdge(shape: Shape): Modifier {
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
+    if (!spec.glass) return this
+    val s = LocalSettings.current
+    val highlight = s.glassIconHighlight
+    if (highlight == com.example.expressivelauncher.data.IconHighlight.OFF) return this
+    val strength = s.glassHighlightStrength
+    return this.drawWithCache {
+        val path = androidx.compose.ui.graphics.Path().apply {
+            addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache))
+        }.asAndroidPath()
+        val stroke = 1.dp.toPx()
+        val rim = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = stroke
+            if (highlight == com.example.expressivelauncher.data.IconHighlight.FULL) {
+                color = android.graphics.Color.argb(
+                    (0.6f * strength * 255f).toInt().coerceIn(0, 255), 255, 255, 255,
+                )
+            } else {
+                shader = Specular.cornerRim(size.width, size.height, strength, rim = 0f)
+            }
+        }
+        val gloss = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            shader = Specular.innerGloss(size.width, size.height, strength)
+        }
+        val k = 1f - stroke / size.width.coerceAtLeast(1f)
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        onDrawWithContent {
+            drawContent()
+            drawIntoCanvas { c ->
+                val canvas = c.nativeCanvas
+                canvas.drawPath(path, gloss)
+                // Обводка целиком внутри плитки: снаружи не появляется «рамки» вокруг неё
+                canvas.save()
+                canvas.scale(k, k, cx, cy)
+                canvas.drawPath(path, rim)
+                canvas.restore()
+            }
+        }
+    }
+}
+
+/** Размытие разрешено настройками, режимом энергосбережения и версии Android. */
 @Composable
 fun glassEnabled(): Boolean {
     val s = LocalSettings.current
     return s.blurBackground && LocalFx.current.blur && s.blurStrength > 0f && Build.VERSION.SDK_INT >= 31
 }
-
 /**
  * Панель в стиле темы (меню, папка, панели режима редактирования): Liquid Glass — жидкое стекло,
  * Expressive — тональная матовая панель, Lite — сплошная поверхность. [overBlur] — под панелью уже размытый
@@ -277,16 +428,29 @@ fun GlassPanel(
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     glassAlpha: Float = 0.7f,
-    @Suppress("UNUSED_PARAMETER") solidAlpha: Float = 0.96f,
-    @Suppress("UNUSED_PARAMETER") elevation: Dp = 0.dp,
+    solidAlpha: Float = 0.96f,
+    elevation: Dp = 0.dp,
     @Suppress("UNUSED_PARAMETER") blurRadius: Dp = 26.dp,
     overBlur: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
+    val s = LocalSettings.current
+    val useBlur = spec.glass || (spec.accentChrome && s.blurEverywhere && glassEnabled())
+    if (!useBlur) {
+        Surface(
+            shape = shape,
+            color = color.copy(alpha = solidAlpha.coerceIn(0f, 1f)),
+            contentColor = contentColor,
+            shadowElevation = elevation,
+            modifier = modifier,
+        ) { content() }
+        return
+    }
     LiquidSurface(
         shape, modifier,
         color = color.copy(alpha = 1f),
-        alpha = glassAlpha.coerceAtLeast(0.82f),
+        alpha = glassAlpha.coerceAtLeast(if (spec.glass) 0.82f else 0.72f),
         overBlur = overBlur,
         contentColor = contentColor,
         // Меню, папки, панели с текстом: матовое стекло, чтобы текст не сливался с тем, что под ним

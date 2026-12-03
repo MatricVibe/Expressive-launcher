@@ -21,5 +21,6 @@ class LauncherApp : Application() {
         super.onCreate()
         com.example.expressivelauncher.data.CrashLog.install(this)
         com.example.expressivelauncher.data.AppStyles.load(this)
+        com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
     }
 }

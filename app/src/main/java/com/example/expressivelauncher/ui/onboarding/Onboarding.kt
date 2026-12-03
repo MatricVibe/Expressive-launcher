@@ -419,6 +419,7 @@ private fun ColumnScope.BehaviorStep(vm: LauncherViewModel) {
         GestureAction.DRAWER to stringResource(R.string.gesture_drawer),
         GestureAction.SEARCH to stringResource(R.string.gesture_search),
         GestureAction.NOTIFICATIONS to stringResource(R.string.gesture_notifications),
+        GestureAction.RECENTS to stringResource(R.string.gesture_recents),
         GestureAction.LOCK to stringResource(R.string.gesture_lock),
         GestureAction.SETTINGS to stringResource(R.string.gesture_settings),
     )

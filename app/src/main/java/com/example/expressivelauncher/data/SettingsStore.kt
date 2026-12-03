@@ -148,6 +148,28 @@ class SettingsStore(context: Context) {
             autoKeyboard = prefs.getBoolean("autoKeyboard", d.autoKeyboard),
             autoLaunchSingle = prefs.getBoolean("autoLaunchSingle", d.autoLaunchSingle),
             hiddenApps = prefs.getStringSet("hiddenApps", emptySet())?.toSet() ?: emptySet(),
+            lockScreen = LockScreenOptions(
+                enabled = prefs.getBoolean("lockEnabled", false),
+                face = enumOf("lockFace", d.lockScreen.face),
+                width = prefs.getFloat("lockWidth", 1f).coerceIn(0.6f, 1.2f),
+                height = prefs.getFloat("lockHeight", d.lockScreen.height).coerceIn(0.7f, 3.2f),
+                depth = prefs.getFloat("lockDepth", d.lockScreen.depth).coerceIn(0.5f, 1.9f),
+                roundness = prefs.getFloat("lockRoundness", d.lockScreen.roundness).coerceIn(0f, 1f),
+                date = prefs.getBoolean("lockDate", true),
+                battery = prefs.getBoolean("lockBattery", true),
+                alarm = prefs.getBoolean("lockAlarm", false),
+                calendar = prefs.getBoolean("lockCalendar", false),
+                network = prefs.getBoolean("lockNetwork", false),
+                weekInfo = prefs.getBoolean("lockWeekInfo", false),
+                unlockStyle = enumOf("lockUnlockStyle", d.lockScreen.unlockStyle),
+                unlockShape = prefs.getBoolean("lockUnlockShape", d.lockScreen.unlockShape),
+                fingerprintSize = prefs.getFloat("lockFpSize", d.lockScreen.fingerprintSize).coerceIn(0.6f, 1.6f),
+                fingerprintOffsetY = prefs.getFloat("lockFpOffsetY", d.lockScreen.fingerprintOffsetY).coerceIn(-36f, 240f),
+                notificationsPosition = prefs.getFloat("lockNotifPos", d.lockScreen.notificationsPosition).coerceIn(0f, 1f),
+                useAccent = prefs.getBoolean("lockAccent", false),
+                leftShortcut = enumOf("lockLeftShortcut", d.lockScreen.leftShortcut),
+                rightShortcut = enumOf("lockRightShortcut", d.lockScreen.rightShortcut),
+            ),
             swipeUp = enumOf("swipeUp", d.swipeUp),
             swipeDown = enumOf("swipeDown", d.swipeDown),
             doubleTap = enumOf("doubleTap", d.doubleTap),
@@ -247,6 +269,26 @@ class SettingsStore(context: Context) {
             .putBoolean("autoKeyboard", s.autoKeyboard)
             .putBoolean("autoLaunchSingle", s.autoLaunchSingle)
             .putStringSet("hiddenApps", s.hiddenApps)
+            .putBoolean("lockEnabled", s.lockScreen.enabled)
+            .putString("lockFace", s.lockScreen.face.name)
+            .putFloat("lockWidth", s.lockScreen.width)
+            .putFloat("lockHeight", s.lockScreen.height)
+            .putFloat("lockDepth", s.lockScreen.depth)
+            .putFloat("lockRoundness", s.lockScreen.roundness)
+            .putBoolean("lockDate", s.lockScreen.date)
+            .putBoolean("lockBattery", s.lockScreen.battery)
+            .putBoolean("lockAlarm", s.lockScreen.alarm)
+            .putBoolean("lockCalendar", s.lockScreen.calendar)
+            .putBoolean("lockNetwork", s.lockScreen.network)
+            .putBoolean("lockWeekInfo", s.lockScreen.weekInfo)
+            .putString("lockUnlockStyle", s.lockScreen.unlockStyle.name)
+            .putBoolean("lockUnlockShape", s.lockScreen.unlockShape)
+            .putFloat("lockFpSize", s.lockScreen.fingerprintSize)
+            .putFloat("lockFpOffsetY", s.lockScreen.fingerprintOffsetY)
+            .putFloat("lockNotifPos", s.lockScreen.notificationsPosition)
+            .putBoolean("lockAccent", s.lockScreen.useAccent)
+            .putString("lockLeftShortcut", s.lockScreen.leftShortcut.name)
+            .putString("lockRightShortcut", s.lockScreen.rightShortcut.name)
             .putString("swipeUp", s.swipeUp.name)
             .putString("swipeDown", s.swipeDown.name)
             .putString("doubleTap", s.doubleTap.name)

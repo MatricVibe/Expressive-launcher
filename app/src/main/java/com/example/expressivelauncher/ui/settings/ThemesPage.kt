@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,11 +75,13 @@ import com.example.expressivelauncher.data.LauncherStyle
 import com.example.expressivelauncher.data.Settings
 import com.example.expressivelauncher.data.ThemeMode
 import com.example.expressivelauncher.ui.components.glassEdge
+import com.example.expressivelauncher.ui.components.toComposeShape
 import com.example.expressivelauncher.ui.theme.LauncherThemes
 import com.example.expressivelauncher.ui.theme.LocalThemeSpec
 import com.example.expressivelauncher.ui.theme.SeedColors
 import com.example.expressivelauncher.ui.theme.ThemeOption
 import com.example.expressivelauncher.ui.theme.ThemeSpec
+import com.example.expressivelauncher.ui.theme.accentColors
 import com.example.expressivelauncher.ui.theme.rememberThemeSwitch
 import kotlin.math.roundToInt
 
@@ -113,13 +116,13 @@ private fun ThemeCard(spec: ThemeSpec, selected: Boolean, s: Settings, previewHe
     val current = LocalThemeSpec.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // Морфинг карточки при нажатии и выборе — только в темах, где он есть
+    // Морфинг карточки при нажатии (M3 Expressive: углы сжимаются) и выборе — только в темах с морфингом
     val corner by animateDpAsState(
         when {
             !current.morph -> 16.dp
-            pressed -> 40.dp
-            selected -> 32.dp
-            else -> 24.dp
+            pressed -> 14.dp
+            selected -> 28.dp
+            else -> 22.dp
         },
         MaterialTheme.motionScheme.fastSpatialSpec(), label = "themeCardCorner",
     )
@@ -160,73 +163,87 @@ private fun ThemeCard(spec: ThemeSpec, selected: Boolean, s: Settings, previewHe
 }
 
 /**
- * Мини-рабочий стол в стиле темы [spec]: «обои», часы, ряд значков и док. Цвета — текущей схемы,
- * поэтому превью меняется вместе с режимом и акцентом. [s] даёт сетку, подписи и док.
+ * Мини-рабочий стол в стиле темы [spec]: реальные обои пользователя (или спокойный студийный фон),
+ * часы, ряд значков и док — без пёстрых «нейрослопных» кругов, радужных градиентов и фальшивых полосок.
  */
 @Composable
 fun MiniDesktop(spec: ThemeSpec, s: Settings, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
+    val wall = com.example.expressivelauncher.ui.components.CustomWallpaper.image
     val outer = when {
         spec.uniformCorner != null -> RoundedCornerShape(spec.uniformCorner)
-        spec.glass -> RoundedCornerShape(28.dp)
-        else -> RoundedCornerShape(24.dp)
+        spec.glass -> RoundedCornerShape(24.dp)
+        else -> RoundedCornerShape(20.dp)
     }
-    val wallpaper = Brush.linearGradient(listOf(cs.primaryContainer, cs.tertiaryContainer, cs.secondaryContainer))
-    Box(modifier.clip(outer).background(wallpaper)) {
-        if (spec.glass) {
-            // Мягкие пятна «обоев» под стеклом: размытие видно по ним
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 10.dp).size(70.dp).clip(CircleShape).background(cs.tertiary.copy(alpha = 0.55f)))
-            Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp).size(54.dp).clip(CircleShape).background(cs.primary.copy(alpha = 0.45f)))
+    val fallbackBg = when {
+        spec.glass -> Brush.verticalGradient(listOf(Color(0xFF132038), Color(0xFF1E3554), Color(0xFF0E1624)))
+        spec.lite -> Brush.verticalGradient(listOf(Color(0xFF1F242C), Color(0xFF2B313B)))
+        else -> Brush.verticalGradient(listOf(cs.surfaceContainerHighest, cs.surfaceContainerHigh))
+    }
+    val darkBackdrop = wall != null || spec.glass || spec.lite || cs.surface.luminance() < 0.5f
+    Box(
+        modifier
+            .clip(outer)
+            .background(fallbackBg)
+            .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f), outer),
+    ) {
+        if (wall != null) {
+            androidx.compose.foundation.Image(
+                wall,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.30f),
+                        0.5f to Color.Black.copy(alpha = 0.10f),
+                        1f to Color.Black.copy(alpha = 0.38f),
+                    ),
+                ),
+            )
         }
-        MiniClock(spec, Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 10.dp))
-        val columns = s.columns.coerceIn(3, 7)
-        val glyphs = listOf(Icons.Rounded.Call, Icons.Rounded.Email, Icons.Rounded.PhotoCamera, Icons.Rounded.MusicNote, Icons.Rounded.Map, Icons.AutoMirrored.Rounded.Chat, Icons.Rounded.Palette)
-        val iconSize = (30f * s.iconScale * 5f / columns.coerceAtLeast(4)).coerceIn(18f, 36f).dp
+        MiniClock(spec, darkBackdrop, Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 10.dp))
+        val columns = s.columns.coerceIn(4, 5)
+        val glyphs = listOf(Icons.Rounded.Call, Icons.Rounded.Email, Icons.Rounded.PhotoCamera, Icons.Rounded.MusicNote, Icons.Rounded.Map)
+        val iconSize = (26f * s.iconScale).coerceIn(22f, if (spec.accentChrome) 26f else 30f).dp
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 for (i in 0 until columns) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        MiniIcon(spec, i, glyphs[i % glyphs.size], iconSize)
-                        if (s.showHomeLabels) {
-                            Spacer(Modifier.height(3.dp))
-                            Box(Modifier.size(iconSize * 0.8f, 3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.7f)))
-                        }
-                    }
+                    MiniIcon(spec, s, i, glyphs[i % glyphs.size], iconSize)
                 }
             }
-            if (s.showDock) MiniDock(spec, columns.coerceAtMost(5), iconSize, glyphs)
+            if (s.showDock) MiniDock(spec, s, columns.coerceAtMost(4), iconSize, glyphs)
         }
     }
 }
 
 @Composable
-private fun MiniClock(spec: ThemeSpec, modifier: Modifier) {
+private fun MiniClock(spec: ThemeSpec, onDark: Boolean, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
+    val ink = if (onDark) Color.White else cs.onSurface
+    val shadow = if (onDark) androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.4f), androidx.compose.ui.geometry.Offset(0f, 1f), 4f) else null
     when {
-        spec.glass -> Text("9:41", modifier, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Light)
-        spec.boldHeadlines -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(34.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(cs.primary), contentAlignment = Alignment.Center) {
-                Text("9", color = cs.onPrimary, fontSize = 19.sp, fontWeight = FontWeight.Black)
-            }
-            Spacer(Modifier.size(4.dp))
-            Box(Modifier.size(34.dp).clip(MaterialShapes.Clover4Leaf.toShape()).background(cs.tertiary), contentAlignment = Alignment.Center) {
-                Text("41", color = cs.onTertiary, fontSize = 15.sp, fontWeight = FontWeight.Black)
-            }
-        }
-        else -> Text("9:41", modifier, color = cs.onPrimaryContainer, fontSize = 26.sp, fontWeight = FontWeight.Normal)
+        spec.glass -> Text("12:30", modifier, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Light, style = MaterialTheme.typography.headlineMedium.copy(shadow = shadow))
+        spec.boldHeadlines -> Text(
+            "12:30",
+            modifier = modifier,
+            color = ink,
+            style = MaterialTheme.typography.headlineSmallEmphasized.copy(shadow = shadow),
+        )
+        else -> Text("12:30", modifier, color = ink, fontSize = 24.sp, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.headlineSmall.copy(shadow = shadow))
     }
 }
 
-/** Значок превью: стеклянная плашка, выразительная форма или простой круг — по теме. */
+/** Значок превью: стеклянная плашка, единая форма Expressive или стоковый круг — честно повторяет реальный стол. */
 @Composable
-private fun MiniIcon(spec: ThemeSpec, index: Int, glyph: ImageVector, size: Dp) {
+private fun MiniIcon(spec: ThemeSpec, s: Settings, index: Int, glyph: ImageVector, size: Dp) {
     val cs = MaterialTheme.colorScheme
-    val expressiveShapes = remember {
-        listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf, MaterialShapes.Pill, MaterialShapes.Flower, MaterialShapes.Sunny, MaterialShapes.Cookie12Sided, MaterialShapes.Puffy)
-    }
+    val ac = accentColors()
     val shape: Shape
     val bg: Color
     val fg: Color
@@ -238,10 +255,10 @@ private fun MiniIcon(spec: ThemeSpec, index: Int, glyph: ImageVector, size: Dp) 
             fg = listOf(Color(0xFF4285F4), Color(0xFFEA4335), Color(0xFF34A853), Color(0xFFFBBC05))[index % 4]
         }
         else -> {
-            shape = expressiveShapes[index % expressiveShapes.size].toShape()
-            val pal = listOf(cs.primary to cs.onPrimary, cs.secondaryContainer to cs.onSecondaryContainer, cs.tertiary to cs.onTertiary)
-            val (b, f) = pal[index % pal.size]
-            bg = b; fg = f
+            // M3 Expressive: единая форма значков из настроек и спокойная тональная палитра без карнавала
+            shape = s.iconShape.toComposeShape()
+            bg = if (spec.accentChrome) ac.field else cs.secondaryContainer
+            fg = if (spec.accentChrome) ac.onField else cs.onSecondaryContainer
         }
     }
     Box(
@@ -254,8 +271,37 @@ private fun MiniIcon(spec: ThemeSpec, index: Int, glyph: ImageVector, size: Dp) 
 }
 
 @Composable
-private fun MiniDock(spec: ThemeSpec, count: Int, iconSize: Dp, glyphs: List<ImageVector>) {
+private fun MiniDock(spec: ThemeSpec, s: Settings, count: Int, iconSize: Dp, glyphs: List<ImageVector>) {
     val cs = MaterialTheme.colorScheme
+    val ac = accentColors()
+    if (spec.accentChrome) {
+        // Реальный док M3 Expressive: акцентная тёмная панель со светлой строкой поиска и рядом значков внутри
+        val dockShape = RoundedCornerShape(14.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(dockShape)
+                .background(ac.panel)
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(11.dp)
+                    .clip(CircleShape)
+                    .background(ac.field)
+                    .padding(horizontal = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = ac.onField, modifier = Modifier.size(8.dp))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                for (i in 0 until count) MiniIcon(spec, s, i + 3, glyphs[(i + 3) % glyphs.size], iconSize * 0.75f)
+            }
+        }
+        return
+    }
     val shape = when {
         spec.uniformCorner != null -> RoundedCornerShape(spec.uniformCorner)
         else -> RoundedCornerShape(50)
@@ -272,7 +318,7 @@ private fun MiniDock(spec: ThemeSpec, count: Int, iconSize: Dp, glyphs: List<Ima
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        for (i in 0 until count) MiniIcon(spec, i + 3, glyphs[(i + 3) % glyphs.size], iconSize * 0.85f)
+        for (i in 0 until count) MiniIcon(spec, s, i + 3, glyphs[(i + 3) % glyphs.size], iconSize * 0.85f)
     }
 }
 
@@ -463,21 +509,33 @@ fun LauncherWallpaperItems(vm: LauncherViewModel) {
     val version = com.example.expressivelauncher.ui.components.CustomWallpaper.version
     val hasFile = remember(version) { com.example.expressivelauncher.ui.components.CustomWallpaper.hasFile(context) }
     val failed = stringResource(R.string.custom_wallpaper_failed)
-    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+    val applied = stringResource(R.string.wallpaper_applied)
+    val handleUri: (android.net.Uri?) -> Unit = { uri ->
+        if (uri != null) scope.launch {
             if (com.example.expressivelauncher.ui.components.CustomWallpaper.save(context, uri)) {
                 vm.updateSettings { it.copy(customWallpaper = true) }
                 com.example.expressivelauncher.ui.components.CustomWallpaper.applyToSystem(context)
+                com.example.expressivelauncher.ui.components.LauncherToast.show(applied)
             } else {
                 com.example.expressivelauncher.ui.components.LauncherToast.show(failed)
             }
         }
     }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+        onResult = handleUri,
+    )
+    val fallbackPick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+        onResult = handleUri,
+    )
     val launchPicker = {
-        pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+        runCatching {
+            pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            runCatching { fallbackPick.launch(arrayOf("image/*")) }
+        }
+        Unit
     }
     ToggleItem(
         Icons.Rounded.Wallpaper, stringResource(R.string.custom_wallpaper), stringResource(R.string.custom_wallpaper_hint),
@@ -489,6 +547,21 @@ fun LauncherWallpaperItems(vm: LauncherViewModel) {
         }
     }
     ActionItem(Icons.Rounded.Palette, stringResource(R.string.custom_wallpaper_pick), stringResource(R.string.custom_wallpaper_pick_hint), onClick = launchPicker)
+    GroupItem {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.wallpaper_presets), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            com.example.expressivelauncher.ui.home.BuiltinWallpaperStrip { preset ->
+                scope.launch {
+                    val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { preset.render(1080, 2400) }
+                    if (com.example.expressivelauncher.ui.components.CustomWallpaper.saveBitmap(context, bmp)) {
+                        vm.updateSettings { it.copy(customWallpaper = true) }
+                        com.example.expressivelauncher.ui.components.CustomWallpaper.applyToSystem(context)
+                        com.example.expressivelauncher.ui.components.LauncherToast.show(applied)
+                    }
+                }
+            }
+        }
+    }
     if (hasFile && s.customWallpaper) {
         // Правка своих обоев: затемнение, размытие (запекается в картинку — стекло видит то же), листание
         SliderItem(Icons.Rounded.Opacity, stringResource(R.string.wallpaper_dim), s.wallpaperDim, 0f..0.7f, { "${(it * 100).roundToInt()}%" }) { v ->

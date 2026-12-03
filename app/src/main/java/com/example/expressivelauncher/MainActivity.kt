@@ -14,6 +14,8 @@ import android.os.PowerManager
 import android.view.WindowManager
 import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
+import com.example.expressivelauncher.data.LockScreenOptions
+import com.example.expressivelauncher.data.Permissions
 import com.example.expressivelauncher.data.AppLanguage
 import com.example.expressivelauncher.ui.Fx
 import com.example.expressivelauncher.ui.LocalFx
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     override var wakeSignal: Int by mutableIntStateOf(0)
     override var resumeSignal: Int by mutableIntStateOf(0)
     override var resumeHook: (() -> Unit)? = null
+    override var hiddenHook: (() -> Unit)? = null
     override var defaultHomeSignal: Int by mutableIntStateOf(0)
     override var isPaused: Boolean = false
     override var pauseCount: Int = 0
@@ -98,9 +101,27 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var darkTheme = false
     private var accentSheet = false
     private var overSurface = false
+    private var surfaceForcesLightIcons = false
     private var pendingIconApp: AppInfo? = null
     private var colorsListener: WallpaperManager.OnColorsChangedListener? = null
     private var showSettings by mutableStateOf(false)
+    private var showLockScreen by mutableStateOf(false)
+    private var homeWasVisible = false
+    private val keyguard by lazy { getSystemService(android.app.KeyguardManager::class.java) }
+    private val displayPower by lazy { getSystemService(PowerManager::class.java) }
+    private val lockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    keyguardFallback = false
+                    unlockingKeyguard = false
+                    prepareLockScreen()
+                }
+                Intent.ACTION_SCREEN_ON -> if (keyguard.isKeyguardLocked) prepareLockScreen()
+                Intent.ACTION_USER_PRESENT -> closeLockScreen()
+            }
+        }
+    }
     /** Системная настройка «Убрать анимации» выключена; перечитывается при возвращении в лаунчер. */
     private var animatorsOn by mutableStateOf(android.animation.ValueAnimator.areAnimatorsEnabled())
     /** Размытие обоев за окном: его просят стол (меню приложений, папка) и стеклянные настройки/онбординг. */
@@ -238,6 +259,16 @@ class MainActivity : ComponentActivity(), HomeActions {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        val initialLockOn = usesLauncherLockScreen()
+        setShowWhenLocked(initialLockOn)
+        if (initialLockOn && keyguard.isKeyguardLocked) {
+            showLockScreen = true
+        }
+        ContextCompat.registerReceiver(this, lockReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         // Возврат на стол: окно приложения растворяется, а не уезжает системной анимацией в сторону —
         // сворачивание в значок рисует сам лаунчер (LaunchPortal), и две анимации не спорят друг с другом
@@ -256,12 +287,13 @@ class MainActivity : ComponentActivity(), HomeActions {
             val spec = com.example.expressivelauncher.ui.theme.LauncherThemes.of(raw.style)
             val settings = remember(raw, spec, animatorsOn) { spec.effective(raw, animatorsOn) }
             val lite = spec.lite || (powerSave && raw.liteOnPowerSave)
-            val fx = remember(lite, settings.animSpeed, settings.animBounce, settings.blurBackground, animatorsOn) {
+            val glassMotion = spec.glass && !lite
+            val fx = remember(lite, glassMotion, settings.animSpeed, settings.animBounce, settings.blurBackground, animatorsOn) {
                 Fx(
                     lite = lite,
                     blur = settings.blurBackground && !lite,
                     // «Убрать анимации»: пружины становятся почти мгновенными
-                    speed = settings.animSpeed * (if (lite) 1.35f else 1f) * (if (animatorsOn) 1f else 4f),
+                    speed = settings.animSpeed * (if (lite || glassMotion) 1.35f else 1f) * (if (animatorsOn) 1f else 4f),
                     bounce = if (lite) 0f else settings.animBounce,
                 )
             }
@@ -274,8 +306,9 @@ class MainActivity : ComponentActivity(), HomeActions {
                 darkTheme = dark
                 accentSheet = spec.accentChrome
                 applySystemBars()
+                setShowWhenLocked(usesLauncherLockScreen(settings.lockScreen))
             }
-            // Стеклянные настройки и онбординг лежат на размытых обоях: стол под ними не нужен
+            // Настройки и онбординг показывают обои без значков рабочего стола
             val overGlass = spec.glass && (showSettings || onboarding)
             // Свои обои лаунчера: рисуются в окне, системные обои за ним не нужны (живые ещё и тратят батарею)
             val context = androidx.compose.ui.platform.LocalContext.current
@@ -308,12 +341,13 @@ class MainActivity : ComponentActivity(), HomeActions {
                 }
             }
             val homeAlpha by androidx.compose.animation.core.animateFloatAsState(if (overGlass) 0f else 1f, label = "homeUnderGlass")
-            androidx.compose.runtime.LaunchedEffect(overGlass, settings.blurStrength) {
-                overlayBlurDp = if (overGlass) (48f * settings.blurStrength).toInt().coerceIn(8, 96) else 0
+            val blurOnboarding = spec.glass && onboarding
+            androidx.compose.runtime.LaunchedEffect(blurOnboarding, settings.blurStrength) {
+                overlayBlurDp = if (blurOnboarding) (48f * settings.blurStrength).toInt().coerceIn(8, 96) else 0
                 applyBlur()
             }
             // Настоящее жидкое стекло (Android 13+) — только когда лаунчер сам рисует обои: пикселей живых обоев у него нет
-            val glassLib = spec.glass && customOn && Build.VERSION.SDK_INT >= 33
+            val glassLib = spec.glass && customReady && Build.VERSION.SDK_INT >= 33
             val wallLiquid = io.github.fletchmckee.liquid.rememberLiquidState()
             val homeLiquid = io.github.fletchmckee.liquid.rememberLiquidState()
             LauncherTheme(settings, fx, spec) {
@@ -343,14 +377,32 @@ class MainActivity : ComponentActivity(), HomeActions {
                         // Под настройками — лёгкое затемнение чёткой картинки вместо размытия: заголовки читаются,
                         // а стекло панелей преломляет саму картинку (затемнение не входит в источник стекла)
                         if (customOn) Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - homeAlpha }.then(Modifier.drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.32f)) }))
+                        if (showLockScreen) {
+                            com.example.expressivelauncher.ui.home.LauncherLockScreen(
+                                settings.lockScreen,
+                                Modifier.fillMaxSize(),
+                                onUnlock = ::unlockFromLauncher,
+                                authenticating = unlockingKeyguard,
+                                onUpdateOptions = { transform ->
+                                    vm.updateSettings { it.copy(lockScreen = transform(it.lockScreen)) }
+                                },
+                            )
+                            com.example.expressivelauncher.ui.components.LauncherToastHost()
+                        } else {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = homeAlpha }) {
                             HomeScreen(vm, this@MainActivity, showDesktopPlugin = !showSettings && !onboarding)
                         }
                         AnimatedVisibility(
                             visible = showSettings,
-                            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f) +
-                                slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 10 },
+                            enter = if (spec.glass) {
+                                fadeIn(androidx.compose.animation.core.tween(210)) +
+                                    scaleIn(androidx.compose.animation.core.spring(0.80f, 350f), initialScale = 0.92f) +
+                                    slideInVertically(androidx.compose.animation.core.spring(0.80f, 350f)) { it / 8 }
+                            } else {
+                                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                    scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f) +
+                                    slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 10 }
+                            },
                             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                                 scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.94f),
                         ) {
@@ -364,6 +416,7 @@ class MainActivity : ComponentActivity(), HomeActions {
                         )
                         com.example.expressivelauncher.ui.components.LauncherToastHost()
                         com.example.expressivelauncher.ui.theme.ThemeFadeOverlay(fade)
+                        }
                     }
                 }
             }
@@ -372,6 +425,13 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     override fun onStart() {
         super.onStart()
+        val lockEnabled = usesLauncherLockScreen()
+        setShowWhenLocked(lockEnabled)
+        // Если экран проснулся заблокированным — всегда показываем наш экран блокировки
+        if (lockEnabled && keyguard.isKeyguardLocked) {
+            previewLock = false
+            showLockScreen = true
+        }
         vm.widgets.startListening()
         readPowerSave()
         ContextCompat.registerReceiver(this, powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -384,8 +444,18 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     override fun onResume() {
         super.onResume()
-        // Доступ к обоям могли выдать или отозвать, пока лаунчер был в фоне
+        homeWasVisible = true
+        val lockEnabled = usesLauncherLockScreen()
+        setShowWhenLocked(lockEnabled)
+        if (lockEnabled && keyguard.isKeyguardLocked) {
+            previewLock = false
+            showLockScreen = true
+        } else if (displayPower.isInteractive && !keyguard.isKeyguardLocked && !previewLock) {
+            closeLockScreen()
+        }
+        // Доступ к обоям и слушателю уведомлений мог обновиться или отвязаться после переустановки
         WallpaperGlass.refreshAccess()
+        com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
         animatorsOn = android.animation.ValueAnimator.areAnimatorsEnabled()
         if (isPaused) {
             isPaused = false
@@ -395,14 +465,82 @@ class MainActivity : ComponentActivity(), HomeActions {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            if (displayPower.isInteractive && !keyguard.isKeyguardLocked && !previewLock) closeLockScreen()
+            applySystemBars()
+        }
+    }
+
+    private var previewLock by mutableStateOf(false)
+    private var unlockingKeyguard by mutableStateOf(false)
+    private var keyguardFallback = false
+
+    private fun usesLauncherLockScreen(options: LockScreenOptions = vm.settings.value.lockScreen): Boolean =
+        !keyguardFallback && GestureAccessibilityService.instance == null &&
+            LockScreenActivity.canShow(this, options)
+
+    private fun prepareLockScreen() {
+        if (!usesLauncherLockScreen()) return
+        previewLock = false
+        setShowWhenLocked(true)
+        showLockScreen = true
+    }
+
+    override fun previewLockScreen() {
+        previewLock = true
+        showLockScreen = true
+    }
+
+    private fun closeLockScreen() {
+        unlockingKeyguard = false
+        keyguardFallback = false
+        if (!showLockScreen) return
+        setShowWhenLocked(usesLauncherLockScreen())
+        previewLock = false
+        showLockScreen = false
+    }
+
+    private fun unlockFromLauncher() {
+        if (previewLock || !keyguard.isKeyguardLocked) {
+            closeLockScreen()
+            return
+        }
+        if (unlockingKeyguard || keyguardFallback) return
+        unlockingKeyguard = true
+        keyguard.requestDismissKeyguard(this, object : android.app.KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = runOnUiThread {
+                closeLockScreen()
+            }
+
+            override fun onDismissCancelled() = runOnUiThread {
+                unlockingKeyguard = false
+            }
+
+            override fun onDismissError() = runOnUiThread {
+                unlockingKeyguard = false
+                if (keyguard.isKeyguardLocked) {
+                    keyguardFallback = true
+                    setShowWhenLocked(false)
+                } else {
+                    closeLockScreen()
+                }
+            }
+        })
+    }
+
     override fun onPause() {
+        if (!displayPower.isInteractive) prepareLockScreen()
         isPaused = true
         pauseCount++
         super.onPause()
     }
 
     override fun onStop() {
-        // Лаунчер уходит с экрана: карточка запуска не должна остаться в снимке для обзора и шторки
+        if (displayPower.isInteractive && !showLockScreen) homeWasVisible = false
+        // Синхронно скрываем карточку запуска до кадра обзора — без гонки с onResume
+        hiddenHook?.invoke()
         hiddenSignal++
         unregisterReceiver(powerReceiver)
         if (Build.VERSION.SDK_INT >= 31) windowManager.removeCrossWindowBlurEnabledListener(blurListener)
@@ -412,6 +550,7 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(lockReceiver)
         // Кэшированные view виджетов держат контекст этой активности
         vm.widgets.releaseViews(this)
         colorsListener?.let { runCatching { WallpaperManager.getInstance(this).removeOnColorsChangedListener(it) } }
@@ -446,10 +585,11 @@ class MainActivity : ComponentActivity(), HomeActions {
         // Меню приложений Expressive — насыщенный тёмный тон акцента в обеих темах: значки строки состояния светлые
         val lightBars = when {
             showSettings -> !darkTheme
-            overSurface -> !darkTheme && !accentSheet
+            overSurface -> !darkTheme && !accentSheet && !surfaceForcesLightIcons
             else -> customWallpaperLight ?: wallpaperLight
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
+        val decor = window.decorView
+        WindowCompat.getInsetsController(window, decor).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
         }
@@ -460,8 +600,9 @@ class MainActivity : ComponentActivity(), HomeActions {
         applySystemBars()
     }
 
-    override fun setOverSurface(over: Boolean) {
+    override fun setOverSurface(over: Boolean, forceLightIcons: Boolean) {
         overSurface = over
+        surfaceForcesLightIcons = forceLightIcons
         applySystemBars()
     }
 
@@ -558,11 +699,16 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     override fun expandNotifications() {
+        if (GestureAccessibilityService.openNotifications()) return
         val ok = runCatching {
             val bar = getSystemService("statusbar")
             Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(bar)
         }.isSuccess
-        if (!ok && !GestureAccessibilityService.openNotifications()) toast(R.string.need_a11y)
+        if (!ok) toast(R.string.need_a11y)
+    }
+
+    override fun openRecents() {
+        if (!GestureAccessibilityService.openRecents()) toast(R.string.need_a11y)
     }
 
     override fun lockScreen() {

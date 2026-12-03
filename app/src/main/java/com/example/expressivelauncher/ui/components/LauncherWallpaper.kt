@@ -89,14 +89,43 @@ object CustomWallpaper {
         return ok
     }
 
+    /** Сохраняет сгенерированный Bitmap (например, встроенные обои) как свои обои рабочего стола. */
+    suspend fun saveBitmap(context: Context, bitmap: Bitmap): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                tmp.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                if (!tmp.renameTo(file(context))) { tmp.copyTo(file(context), overwrite = true); tmp.delete() }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) changed()
+        return ok
+    }
+
+    /** Копирует локальный файл (например, сохранённое фото коллекции) в активные обои экрана блокировки. */
+    suspend fun saveFile(context: Context, src: File): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!src.exists() || src.length() <= 0L) return@runCatching false
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                src.copyTo(tmp, overwrite = true)
+                CustomWallpaper.decode(tmp, IntSize(64, 64)) ?: error("not an image")
+                if (!tmp.renameTo(file(context))) { tmp.copyTo(file(context), overwrite = true); tmp.delete() }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) changed()
+        return ok
+    }
+
     /**
-     * Те же обои ставятся и системными (только рабочий стол): иначе при закрытии приложения система рисует за
-     * сжимающимся окном свои обои, и они мелькают. Экран блокировки не меняется.
+     * Те же обои ставятся и системными ([flags] — FLAG_SYSTEM, FLAG_LOCK или оба).
      */
-    suspend fun applyToSystem(context: Context): Boolean = withContext(Dispatchers.IO) {
+    suspend fun applyToSystem(context: Context, flags: Int = android.app.WallpaperManager.FLAG_SYSTEM): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             file(context).inputStream().use {
-                android.app.WallpaperManager.getInstance(context).setStream(it, null, true, android.app.WallpaperManager.FLAG_SYSTEM)
+                android.app.WallpaperManager.getInstance(context).setStream(it, null, true, flags)
             }
         }.isSuccess
     }
@@ -106,7 +135,6 @@ object CustomWallpaper {
         loadedKey = null
         image = null
         WallpaperGlass.invalidate()
-        WallpaperBlur.invalidate()
     }
 
     suspend fun load(context: Context, screen: IntSize) {
@@ -114,7 +142,7 @@ object CustomWallpaper {
         val key = "$version|${screen.width}x${screen.height}"
         if (key == loadedKey && image != null) return
         val decoded = withContext(Dispatchers.IO) { decode(file(context), screen) } ?: return
-        light = withContext(Dispatchers.Default) { luminance(decoded) > 0.6f }
+        light = withContext(Dispatchers.Default) { luminance(decoded) > 0.50f }
         image = (decoded.copy(Bitmap.Config.HARDWARE, false) ?: decoded).asImageBitmap()
         loadedKey = key
     }
@@ -203,6 +231,109 @@ object CustomWallpaper {
 }
 
 /**
+ * Обои экрана блокировки лаунчера. Хранятся отдельно от обоев рабочего стола,
+ * чтобы можно было поставить, например, Titanium Silk на блокировку и Liquid Sunset на рабочий стол.
+ */
+object LockWallpaper {
+    private const val FILE = "lock_wallpaper.img"
+
+    fun file(context: Context) = File(context.filesDir, FILE)
+
+    var version by mutableIntStateOf(0)
+        private set
+
+    var image by mutableStateOf<ImageBitmap?>(null)
+        private set
+
+    var light by mutableStateOf(false)
+        private set
+
+    private var loadedKey: String? = null
+
+    fun hasFile(context: Context) = file(context).let { it.exists() && it.length() > 0 }
+
+    suspend fun save(context: Context, uri: Uri): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                context.contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                CustomWallpaper.decode(tmp, IntSize(64, 64)) ?: error("not an image")
+                if (!tmp.renameTo(file(context))) { tmp.copyTo(file(context), overwrite = true); tmp.delete() }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) changed()
+        return ok
+    }
+
+    suspend fun saveBitmap(context: Context, bitmap: Bitmap): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                tmp.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                if (!tmp.renameTo(file(context))) { tmp.copyTo(file(context), overwrite = true); tmp.delete() }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) changed()
+        return ok
+    }
+
+    /** Копирует локальный файл (например, сохранённое фото коллекции) в активные обои экрана блокировки. */
+    suspend fun saveFile(context: Context, src: File): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!src.exists() || src.length() <= 0L) return@runCatching false
+                val tmp = File(context.filesDir, "$FILE.tmp")
+                src.copyTo(tmp, overwrite = true)
+                CustomWallpaper.decode(tmp, IntSize(64, 64)) ?: error("not an image")
+                if (!tmp.renameTo(file(context))) { tmp.copyTo(file(context), overwrite = true); tmp.delete() }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) changed()
+        return ok
+    }
+
+    fun clear(context: Context) {
+        runCatching { file(context).delete() }
+        changed()
+    }
+
+    suspend fun applyToSystemLock(context: Context): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            file(context).inputStream().use {
+                android.app.WallpaperManager.getInstance(context).setStream(it, null, true, android.app.WallpaperManager.FLAG_LOCK)
+            }
+        }.isSuccess
+    }
+
+    private fun changed() {
+        version++
+        loadedKey = null
+        image = null
+    }
+
+    suspend fun load(context: Context, screen: IntSize) {
+        if (screen.width < 2 || screen.height < 2 || !hasFile(context)) return
+        val key = "$version|${screen.width}x${screen.height}"
+        if (key == loadedKey && image != null) return
+        val decoded = withContext(Dispatchers.IO) { CustomWallpaper.decode(file(context), screen) } ?: return
+        light = withContext(Dispatchers.Default) {
+            val small = Bitmap.createScaledBitmap(decoded, 16, 16, true)
+            var sum = 0f
+            for (y in 0 until 16) for (x in 0 until 16) {
+                val c = small.getPixel(x, y)
+                sum += (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+            }
+            sum / 256f > 0.62f
+        }
+        image = (decoded.copy(Bitmap.Config.HARDWARE, false) ?: decoded).asImageBitmap()
+        loadedKey = key
+    }
+}
+
+/**
  * Свои обои под столом. Листаются вместе со страницами, как системные ([WallpaperBlur.parallax]).
  * [blurred] — под меню приложений, папкой или настройками: поверх плавно проявляется уже размытая копия
  * из кэша стекла, без размытия на каждом кадре.
@@ -243,7 +374,7 @@ fun LauncherWallpaper(blurred: Boolean, modifier: Modifier = Modifier) {
 fun Modifier.blurredWallpaperBackground(fallback: androidx.compose.ui.graphics.Color, scrim: Float = 0.35f, sharp: Boolean = false): Modifier =
     this.drawBehind {
         val frame = WallpaperBlur.frame
-        val image = CustomWallpaper.image
+        val image = if (CustomWallpaper.active) CustomWallpaper.image else null
         if (sharp && image != null) {
             // Чёткие обои лаунчера с затемнением (как под настройками): стекло панелей преломляет саму картинку
             val (dw, dh) = CustomWallpaper.fit(image.width.toFloat(), image.height.toFloat(), size.width, size.height)

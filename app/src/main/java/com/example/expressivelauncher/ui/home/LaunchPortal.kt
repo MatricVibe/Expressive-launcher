@@ -165,6 +165,14 @@ class LaunchFlight internal constructor(
     internal var launch: () -> Boolean,
     /** Фон стартового окна приложения: к нему приходит карточка, чтобы окно проявилось без вспышки. */
     internal val endColor: Color?,
+    /** Источник — растянутая плитка приложения (2×1 и т. п.), а не квадратный значок. */
+    internal val tile: Boolean = false,
+    /** Размер самого значка внутри плитки: карточка возвращается к нему, а не растягивает рисунок. */
+    internal val iconPx: Float = 0f,
+    /** Скругление плитки: с него начинается форма карточки. */
+    internal val tileCornerPx: Float = 0f,
+    /** Цвет плитки: им залита карточка, пока она не превратилась в окно приложения. */
+    internal val tileColor: Color? = null,
 ) {
     internal val anim = Animatable(0f, visibilityThreshold = 0.0005f)
     val progress: Float get() = anim.value
@@ -251,7 +259,14 @@ class LaunchPortal(private val scope: CoroutineScope) {
         endColor: Color?,
         pauses: () -> Int,
         launch: () -> Boolean,
+        /** Растянутая плитка приложения: карточка растёт из всей плитки, а не из квадратного значка. */
+        tile: Boolean = false,
+        iconPx: Float = 0f,
+        tileCornerPx: Float = 0f,
+        tileColor: Color? = null,
     ) {
+        // Пользователь явно нажал на значок — окно лаунчера на экране, сбрасываем возможный зависший флаг hidden
+        hidden = false
         val cur = current
         if (cur != null && cur.appKey == appKey && cur.source == source) {
             // Повторный тап во время открытия ничего не делает: второго запуска и второй анимации нет
@@ -271,7 +286,10 @@ class LaunchPortal(private val scope: CoroutineScope) {
             return
         }
         if (cur != null) sendAway(cur)
-        val f = LaunchFlight(appKey, source, look, ShapeMorphs.polygon(shape), ShapeMorphs.window(shape), from, pauses(), launch, endColor)
+        val f = LaunchFlight(
+            appKey, source, look, ShapeMorphs.polygon(shape), ShapeMorphs.window(shape), from, pauses(), launch, endColor,
+            tile = tile, iconPx = iconPx, tileCornerPx = tileCornerPx, tileColor = tileColor,
+        )
         current = f
         runOpen(f, pauses)
     }
@@ -324,6 +342,14 @@ class LaunchPortal(private val scope: CoroutineScope) {
         }
         animate(f, 1f, specs.open, onFrame) {
             if (current !== f || f.phase != LaunchPhase.Opening) return@animate
+            // Страховка: если пружина завершилась на редком кадре, минуя onFrame >= LAUNCH_AT, всё равно запускаем приложение
+            if (f.needsLaunch && !hidden && pauses() == f.pauseMark) {
+                f.needsLaunch = false
+                if (!f.launch()) {
+                    close()
+                    return@animate
+                }
+            }
             f.phase = LaunchPhase.Open
             // Приложение могло ничего не показать (активность-заглушка): не оставляем пустую карточку
             delay((TRAMPOLINE_TIMEOUT_MS * specs.slow).toLong())
@@ -525,7 +551,7 @@ private fun DrawScope.drawFlight(
     val p = f.progress
     val anchor = portal.anchorOf(f, size)
     val look = f.look
-    val accent = look?.accent?.takeIf { it != 0 }?.let { Color(it) } ?: fallback
+    val accent = f.tileColor ?: look?.accent?.takeIf { it != 0 }?.let { Color(it) } ?: fallback
     // Значок, куда летит окно, исчез вместе с меню приложений: окно гаснет вместе с ним, а не висит на столе
     val visibility = if (f.mode == AnchorMode.LIVE) f.lastVisibility else 1f
     val alpha = (if (f.fade) smooth(0f, 0.35f, p) else 1f) * dim * visibility
@@ -551,14 +577,25 @@ private fun DrawScope.drawFlight(
     val h = bottom - top
     if (w <= 0f || h <= 0f) return
 
-    // Свободная форма значка (из набора) не получает подложку чужой фигуры: контейнер проявляется чуть позже
+    // Свободная форма значка (из набора) не получает подложку чужой фигуры: контейнер проявляется чуть позже.
+    // У растянутой плитки контейнер — это её фон, он нужен с первого кадра.
     val clip = look?.clip != false
-    val containerAlpha = (if (clip) 1f else smooth(0f, 0.2f, m)) * alpha
+    val containerAlpha = (if (clip || f.tile) 1f else smooth(0f, 0.2f, m)) * alpha
     // Содержимое значка перетекает в «содержимое приложения»: цвет значка → поверхность, на которую ляжет окно
     val container = lerp(accent, f.endColor ?: surface, smooth(0.2f, 0.8f, m))
     if (containerAlpha > 0f) {
         t.path.rewind()
-        if (m < MORPH_END) {
+        if (f.tile) {
+            // Плитка растянутого приложения: сразу повторяем её форму (скруглённый прямоугольник),
+            // а дальше скругление перетекает в скругление окна. Значок при этом остаётся квадратным.
+            val base = min(w, h) * ShapeMorphs.WINDOW_CORNER
+            val rx = if (m < MORPH_END) {
+                lerpF(f.tileCornerPx, base, smooth(0f, 1f, m / MORPH_END))
+            } else {
+                lerpF(base, cornerPx, smooth(0f, 1f, (m - MORPH_END) / (1f - MORPH_END)))
+            }
+            t.path.addRoundRect(left, top, right, bottom, rx, rx, AndroidPath.Direction.CW)
+        } else if (m < MORPH_END) {
             f.morph.toPath(smooth(0f, 1f, m / MORPH_END), t.path)
             t.matrix.reset()
             t.matrix.setScale(w, h)
@@ -580,10 +617,13 @@ private fun DrawScope.drawFlight(
     val iconAlpha = (1f - smooth(0.5f, 0.97f, m)) * alpha
     val image = look?.image ?: return
     if (iconAlpha <= 0f) return
-    val iconSize = min(min(w, h), lerpF(anchor.width * grow, iconTargetPx, smooth(0f, 1f, m)))
+    // У растянутой плитки рисунок на ней лежит без собственной плашки: карточка возвращается
+    // к широкой плите с квадратным значком по центру, а не сжимается в значок 1×1
+    val restIcon = (if (f.iconPx > 0f) f.iconPx else anchor.width) * grow
+    val iconSize = min(min(w, h), lerpF(restIcon, iconTargetPx, smooth(0f, 1f, m)))
     val topLeft = Offset((left + right) / 2f - iconSize / 2f, (top + bottom) / 2f - iconSize / 2f)
     val draw: () -> Unit = {
-        if (clip) drawRect(look.background, topLeft, Size(iconSize, iconSize), alpha = iconAlpha)
+        if (clip && !f.tile) drawRect(look.background, topLeft, Size(iconSize, iconSize), alpha = iconAlpha)
         drawImage(
             image,
             srcOffset = IntOffset.Zero,

@@ -37,6 +37,8 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +46,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -66,6 +70,7 @@ class AppIcon(
      * Тематическими значками становятся только такие: синтезированный рисунок у части приложений выходил кривым.
      */
     val monoNative: Boolean = false,
+    val backgroundColor: Int? = null,
 )
 
 @Immutable
@@ -79,7 +84,7 @@ private val HEX_DIGITS = "0123456789abcdef"
  * и вырезает детали на плашке. v12: на Android 8–12 монохромный слой читается из XML значка. v11: значок, снятый
  * во время обновления приложения, больше не сохраняется.
  */
-const val ICON_CACHE_DIR = "icons_v15"
+const val ICON_CACHE_DIR = "icons_v16"
 
 class AppRepository(
     private val context: Context,
@@ -124,6 +129,10 @@ class AppRepository(
     // описания активности во время обновления приложения. Ключ меняется вместе с темой значков, обновлением
     // приложения и размером — устаревший файл просто не найдётся, а лишнее вытесняет trimDisk
     private val diskDir = File(context.cacheDir, DISK_DIR_NAME)
+    private class DiskWrite(val key: String, val icon: AppIcon, val generation: Int)
+    private val diskQueue = Channel<DiskWrite>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val diskMutex = Mutex()
+    @Volatile private var diskGeneration = 0
 
     /** Пакеты, у которых пришло событие (обновление, установка), а список активностей ещё не перечитан. */
     private val stale = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -182,6 +191,14 @@ class AppRepository(
         launcherApps.registerCallback(callback)
         // Список приложений не ждёт тем значков: на холодном старте стол появляется сразу, а не через секунду
         scheduleRefresh(0)
+        // Сжатие растров не задерживает появление значка. Очередь ограничена по памяти.
+        scope.launch(Dispatchers.IO) {
+            for (write in diskQueue) {
+                diskMutex.withLock {
+                    if (write.generation == diskGeneration) writeDisk(write.key, write.icon)
+                }
+            }
+        }
         scope.launch(Dispatchers.Default) {
             // Кэши прошлых версий значков больше не читаются: раньше чистились только перечисленные папки,
             // и v8 с v9 оставались у всех навсегда
@@ -195,7 +212,7 @@ class AppRepository(
             } finally {
                 iconsReady.complete(Unit)
             }
-            runCatching { trimDisk() }
+            diskMutex.withLock { trimDisk() }
         }
     }
 
@@ -266,14 +283,16 @@ class AppRepository(
 
     private fun loadIcon(app: AppInfo): AppIcon? {
         cache.get(app.key)?.let { return it }
-        val themeAtStart = iconThemeId
+        val (themeId, loadedTheme, generation) = synchronized(cache) { Triple(iconThemeId, theme, diskGeneration) }
         return runCatching {
             loadOverride(app)?.let { cache.put(app.key, it); return@runCatching it }
-            val dk = diskKey(app)
+            val dk = diskKey(app, themeId)
             val disk = dk?.let(::readDisk)
             if (disk != null) {
                 // Если тему успели сменить, не кладём значок прошлой темы в общий кэш
-                if (themeAtStart == iconThemeId) cache.put(app.key, disk)
+                synchronized(cache) {
+                    if (themeId == iconThemeId && generation == diskGeneration) cache.put(app.key, disk)
+                }
                 return@runCatching disk
             }
             val sys = systemDrawable(app)
@@ -289,11 +308,14 @@ class AppRepository(
             val transient = settling || (broken && retries < MAX_BROKEN_RETRIES)
             if (transient) scheduleReread(pkg, if (settling) SETTLE_MS - (sinceEvent ?: 0L) + 500L else BROKEN_RETRY_DELAY_MS, countRetry = !settling)
             else if (!broken) brokenRetries.remove(pkg)
-            val icon = loadThemed(app, sys) ?: render(sys ?: return@runCatching null, app)
+            val icon = loadThemed(app, sys, loadedTheme) ?: render(sys ?: return@runCatching null, app)
             // Тему успели сменить, пока рисовали: этот значок принадлежит прошлой теме, в кэш его нельзя
-            if (!transient && themeAtStart == iconThemeId) {
-                if (dk != null) writeDisk(dk, icon)
-                cache.put(app.key, icon)
+            if (!transient) synchronized(cache) {
+                if (themeId == iconThemeId && generation == diskGeneration) {
+                    cache.get(app.key)?.let { return@runCatching it }
+                    cache.put(app.key, icon)
+                    if (dk != null) diskQueue.trySend(DiskWrite(dk, icon, generation))
+                }
             }
             icon
         }.getOrNull()
@@ -325,12 +347,12 @@ class AppRepository(
     // ---------- Дисковый кэш значков: на холодном старте значки читаются готовыми, а не рисуются заново ----------
 
     /** Ключ меняется вместе с темой значков, обновлением приложения и размером — устаревший файл просто не найдётся. */
-    private fun diskKey(app: AppInfo): String? {
+    private fun diskKey(app: AppInfo, themeId: String): String? {
         val updated = updatedAt.getOrPut(app.packageName) {
             runCatching { context.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime }.getOrDefault(-1L)
         }
         if (updated < 0) return null
-        return sha("${app.key}|$iconThemeId|$updated|$iconPx")
+        return sha("${app.key}|$themeId|$updated|$iconPx")
     }
 
     private fun readDisk(key: String): AppIcon? = runCatching {
@@ -342,13 +364,20 @@ class AppRepository(
         val image = BitmapFactory.decodeFile(File(diskDir, "$key.png").path) ?: return null
         // Файл есть, но не читается — запись оборвана: значок рисуется заново целиком, а не без монохромного слоя
         val monoFile = File(diskDir, "$key.m.png")
-        val mono = if (monoFile.exists()) (BitmapFactory.decodeFile(monoFile.path) ?: return null).let { m -> m.extractAlpha().also { m.recycle() } } else null
+        val mono = if (monoFile.exists()) {
+            val bitmap = BitmapFactory.decodeFile(monoFile.path) ?: return null
+            bitmap.extractAlpha().asImageBitmap().also { bitmap.recycle() }
+        } else null
         val fgFile = File(diskDir, "$key.f.png")
         val fg = if (fgFile.exists()) (BitmapFactory.decodeFile(fgFile.path) ?: return null).toDisplay() else null
         // Давность использования для вытеснения: обновляем не чаще раза в несколько часов, чтобы не писать на каждое чтение
         val now = System.currentTimeMillis()
         if (now - meta.lastModified() > TOUCH_INTERVAL_MS) meta.setLastModified(now)
-        AppIcon(image.toDisplay(), legacy = legacy == "1", mono = mono?.asImageBitmap(), custom = custom == "1", accent = accent.toInt(), fg = fg, monoNative = monoNative)
+        AppIcon(
+            image.toDisplay(), legacy = legacy == "1", mono = mono, custom = custom == "1",
+            accent = accent.toInt(), fg = fg, monoNative = monoNative,
+            backgroundColor = parts.getOrNull(4)?.toIntOrNull(),
+        )
     }.getOrNull()
 
     /** WebP без потерь кодируется заметно быстрее PNG и меньше весит: запись кэша не отнимает кадры. */
@@ -364,34 +393,46 @@ class AppRepository(
             fun put(name: String, bmp: Bitmap) {
                 val tmp = File(diskDir, "$name.${System.nanoTime()}.tmp")
                 try {
-                    tmp.outputStream().buffered(64 * 1024).use { bmp.compress(format, 100, it) }
+                    tmp.outputStream().buffered(64 * 1024).use { check(bmp.compress(format, 100, it)) }
                     check(tmp.renameTo(File(diskDir, name))) { "rename failed" }
                 } finally {
                     tmp.delete()
                 }
             }
             val image = icon.image.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
-            put("$key.png", image)
-            image.recycle()
+            try {
+                put("$key.png", image)
+            } finally {
+                image.recycle()
+            }
             // Если у значка нет слоя, файл прежней записи с тем же ключом не должен остаться
             val monoFile = File(diskDir, "$key.m.png")
             val fgFile = File(diskDir, "$key.f.png")
             icon.mono?.let { m ->
                 val src = m.asAndroidBitmap()
                 val argb = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-                Canvas(argb).drawBitmap(src, 0f, 0f, Paint().apply { color = android.graphics.Color.BLACK })
-                put("$key.m.png", argb)
-                argb.recycle()
+                try {
+                    Canvas(argb).drawBitmap(src, 0f, 0f, Paint().apply { color = android.graphics.Color.BLACK })
+                    put("$key.m.png", argb)
+                } finally {
+                    argb.recycle()
+                }
             } ?: monoFile.delete()
             icon.fg?.let { f ->
                 val soft = f.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
-                put("$key.f.png", soft)
-                soft.recycle()
+                try {
+                    put("$key.f.png", soft)
+                } finally {
+                    soft.recycle()
+                }
             } ?: fgFile.delete()
             // meta пишется последним: по нему файл считается готовым
             val metaTmp = File(diskDir, "$key.meta.${System.nanoTime()}.tmp")
             try {
-                metaTmp.writeText("${if (icon.legacy) 1 else 0},${if (icon.custom) 1 else 0},${icon.accent},${if (icon.monoNative) 1 else 0}")
+                metaTmp.writeText(
+                    "${if (icon.legacy) 1 else 0},${if (icon.custom) 1 else 0},${icon.accent}," +
+                        "${if (icon.monoNative) 1 else 0},${icon.backgroundColor ?: ""}",
+                )
                 check(metaTmp.renameTo(File(diskDir, "$key.meta"))) { "rename failed" }
             } finally {
                 metaTmp.delete()
@@ -441,9 +482,14 @@ class AppRepository(
 
     /** Сброс кэша значков из настроек: значки перерисуются заново. */
     fun clearIconCache() {
-        scope.launch(Dispatchers.Default) {
-            diskDir.deleteRecursively()
-            cache.evictAll()
+        scope.launch(Dispatchers.IO) {
+            diskMutex.withLock {
+                diskDir.deleteRecursively()
+                synchronized(cache) {
+                    diskGeneration++
+                    cache.evictAll()
+                }
+            }
             bumpEpoch()
             preloadIcons(_apps.value)
         }
@@ -456,8 +502,8 @@ class AppRepository(
         return info?.getIcon(0)
     }
 
-    private fun loadThemed(app: AppInfo, sys: Drawable?): AppIcon? {
-        val t = theme ?: return null
+    private fun loadThemed(app: AppInfo, sys: Drawable?, loadedTheme: LoadedIconTheme?): AppIcon? {
+        val t = loadedTheme ?: return null
         t.iconFor(app.packageName, app.className)?.let { d ->
             val icon = renderPackIcon(d)
             // У значка из набора нет своего монохромного слоя: тематическим он становится по слою самого приложения
@@ -568,12 +614,17 @@ class AppRepository(
     private fun render(d: Drawable, app: AppInfo? = null): AppIcon {
         val s = iconPx
         if (d is AdaptiveIconDrawable) {
-            val full = renderLayers(s, d.background, d.foreground)
+            val full = renderLayers(s, d.background, null)
+            val backgroundColor = full.accent().takeIf { it != 0 }
             val fg = renderLayers(s, null, d.foreground)
-            val native = monoLayer(app, d)?.let { runCatching { MonoSynth.fixSystem(renderLayers(s, null, it, alphaOnly = true)) }.getOrNull() }
+            Canvas(full).drawBitmap(fg, 0f, 0f, null)
+            val native = nativeMono(app, d)
             // Синтезированный слой оставляем для «тонированных» значков Liquid Glass, тематическими он не станет
             val mono = native ?: runCatching { MonoSynth.fromAdaptive(fg, full) }.getOrNull()
-            return AppIcon(full.toDisplay(), legacy = false, mono = mono?.asImageBitmap(), accent = full.accent(), fg = fg.toDisplay(), monoNative = native != null)
+            return AppIcon(
+                full.toDisplay(), legacy = false, mono = mono?.asImageBitmap(), accent = full.accent(),
+                fg = fg.toDisplay(), monoNative = native != null, backgroundColor = backgroundColor,
+            )
         }
         // Старый значок на своей круглой или квадратной плашке: растягиваем плашку на всю фигуру, как делает
         // Pixel Launcher, иначе внутри формы лаунчера остаётся маленький кружок на чужом фоне
@@ -732,9 +783,11 @@ class AppRepository(
             // в это время по старой теме, попадут в дисковый кэш под ключом новой и останутся там навсегда.
             val loaded = runCatching { if (id.isEmpty()) null else themes.load(id) }.getOrNull()
             if (!isActive) return@launch
-            theme = loaded
-            iconThemeId = id
-            cache.evictAll()
+            synchronized(cache) {
+                theme = loaded
+                iconThemeId = id
+                cache.evictAll()
+            }
             bumpEpoch()
             preloadIcons(_apps.value)
         }
@@ -822,7 +875,7 @@ class AppRepository(
      * Для [portal] системный переход начинается на весь экран, а исходная позиция
      * значка остаётся в sourceBounds для системы.
      */
-    fun launch(app: AppInfo, view: View?, bounds: Rect?, portal: Boolean = false): Boolean = runCatching {
+    fun launch(app: AppInfo, view: View?, bounds: Rect?, portal: Boolean = false): Boolean {
         val sourceBounds = bounds?.let { rect ->
             Rect(rect).apply {
                 if (view != null) {
@@ -832,21 +885,46 @@ class AppRepository(
                 }
             }
         }
-        val opts = when {
-            portal && view != null && view.width > 0 && view.height > 0 ->
-                ActivityOptions.makeScaleUpAnimation(view, 0, 0, view.width, view.height)
-            view != null && bounds != null ->
-                ActivityOptions.makeScaleUpAnimation(view, bounds.left, bounds.top, bounds.width(), bounds.height())
-            else -> null
+        val opts = runCatching {
+            when {
+                portal && view != null && view.width > 0 && view.height > 0 ->
+                    ActivityOptions.makeScaleUpAnimation(view, 0, 0, view.width, view.height)
+                view != null && bounds != null ->
+                    ActivityOptions.makeScaleUpAnimation(view, bounds.left, bounds.top, bounds.width(), bounds.height())
+                else -> null
+            }?.also {
+                if (portal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    it.setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR)
+                }
+            }
+        }.getOrNull()
+        // Сначала запуск через LauncherApps с анимацией; если опции или профиль отклонились системой — запасные пути
+        if (runCatching { launcherApps.startMainActivity(app.component, app.user, sourceBounds, opts?.toBundle()) }.isSuccess) {
+            return true
         }
-        // Системная заставка с крупным значком по центру показала бы второй значок поверх карточки —
-        // визуально «сначала иконка, потом приложение». Просим у системы сплошной цвет (Android 13+):
-        // стартовое окно совпадает по цвету с карточкой и просто ждёт первый кадр приложения.
-        if (opts != null && portal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            opts.setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR)
+        if (runCatching { launcherApps.startMainActivity(app.component, app.user, sourceBounds, null) }.isSuccess) {
+            return true
         }
-        launcherApps.startMainActivity(app.component, app.user, sourceBounds, opts?.toBundle())
-    }.isSuccess
+        return runCatching {
+            val intent = context.packageManager.getLaunchIntentForPackage(app.packageName)
+                ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.component)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            context.startActivity(intent)
+        }.isSuccess
+    }
+
+    fun shareApp(app: AppInfo) {
+        val url = "https://play.google.com/store/apps/details?id=${app.packageName}"
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, app.label)
+            putExtra(Intent.EXTRA_TEXT, "${app.label}\n$url")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(send, app.label).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
 
     // ---------- Цвет стартового окна ----------
 

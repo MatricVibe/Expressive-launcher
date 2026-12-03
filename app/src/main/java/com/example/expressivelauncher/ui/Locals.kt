@@ -1,8 +1,11 @@
 package com.example.expressivelauncher.ui
 
 import android.view.View
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.luminance
 import com.example.expressivelauncher.data.AppRepository
 import com.example.expressivelauncher.data.Settings
 
@@ -29,3 +32,12 @@ val LocalClockStyle = compositionLocalOf { androidx.compose.ui.text.TextStyle.De
 val LocalHostView = staticCompositionLocalOf<View?> { null }
 /** Обои светлые: подписи и значки строки состояния на столе должны быть тёмными. */
 val LocalWallpaperLight = compositionLocalOf { false }
+
+/**
+ * Светлая стеклянная поверхность на обоях: светлая тема или светлые обои.
+ * Такие капсулы (поиск, «+», «Готово», «Отменить») — белые с тёмным текстом, как в iOS 26;
+ * на тёмных обоях — тёмное стекло со светлым текстом.
+ */
+@Composable
+fun lightGlassSurface(): Boolean =
+    MaterialTheme.colorScheme.surface.luminance() >= 0.5f || LocalWallpaperLight.current

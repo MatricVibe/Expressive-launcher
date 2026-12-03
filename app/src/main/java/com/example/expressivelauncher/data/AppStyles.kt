@@ -12,10 +12,19 @@ data class AppStyle(
     val shape: IconShape? = null,
     /** Масштаб значка, 0.6..1.4; 1 — как у всех. */
     val scale: Float = 1f,
+    /** Ширина растянутой плитки приложения (1×2, 2×1, 2×2 и т. д.), 0.55..1.0. */
+    val tileWidthScale: Float = 1f,
+    /** Высота / толщина растянутой плитки приложения (1×2, 2×1, 2×2 и т. д.), 0.55..1.0. */
+    val tileHeightScale: Float = 1f,
     val label: String? = null,
     val hideLabel: Boolean = false,
+    val themedBackground: Int? = null,
+    val themedForeground: Int? = null,
 ) {
-    val isDefault: Boolean get() = shape == null && scale == 1f && label.isNullOrBlank() && !hideLabel
+    val isDefault: Boolean
+        get() = shape == null && scale == 1f && tileWidthScale == 1f && tileHeightScale == 1f &&
+            label.isNullOrBlank() && !hideLabel &&
+            themedBackground == null && themedForeground == null
 }
 
 /** Настройки вида приложений по ключу приложения. Состояние Compose: изменения сразу видны на столе и в меню. */
@@ -33,8 +42,12 @@ object AppStyles {
             map[key] = AppStyle(
                 shape = json.optString("shape").takeIf { it.isNotEmpty() }?.let { n -> IconShape.entries.firstOrNull { it.name == n } },
                 scale = json.optDouble("scale", 1.0).toFloat().coerceIn(0.6f, 1.4f),
+                tileWidthScale = json.optDouble("tileWidth", 1.0).toFloat().coerceIn(0.55f, 1f),
+                tileHeightScale = json.optDouble("tileHeight", 1.0).toFloat().coerceIn(0.55f, 1f),
                 label = json.optString("label").takeIf { it.isNotBlank() },
                 hideLabel = json.optBoolean("hideLabel", false),
+                themedBackground = json.optInt("themedBackground").takeUnless { json.isNull("themedBackground") },
+                themedForeground = json.optInt("themedForeground").takeUnless { json.isNull("themedForeground") },
             )
         }
     }
@@ -51,8 +64,12 @@ object AppStyles {
             prefs.putString(key, JSONObject().apply {
                 style.shape?.let { put("shape", it.name) }
                 put("scale", style.scale.toDouble())
+                put("tileWidth", style.tileWidthScale.toDouble())
+                put("tileHeight", style.tileHeightScale.toDouble())
                 style.label?.takeIf { it.isNotBlank() }?.let { put("label", it) }
                 put("hideLabel", style.hideLabel)
+                style.themedBackground?.let { put("themedBackground", it) }
+                style.themedForeground?.let { put("themedForeground", it) }
             }.toString())
         }
         prefs.apply()

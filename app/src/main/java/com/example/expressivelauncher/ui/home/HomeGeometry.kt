@@ -80,22 +80,45 @@ class HomeGeometry {
             val sw = dock.width / settings.dockCount
             val fx = (p.x - dock.left) / sw
             val idx = floor(fx).toInt().coerceIn(0, settings.dockCount - 1)
-            val merge = item.type == ItemType.APP && (fx - idx) in 0.3f..0.7f
+            val inX = fx - idx
+            // Широкая естественная зона значка (20%..80%) создаёт папку, а узкие края между значками — сдвигают соседей
+            val occupant = items.firstOrNull { it.inDock && it.x == idx && it.id != item.id }
+            val centerMerge = item.type == ItemType.APP && inX in 0.20f..0.80f &&
+                occupant != null && (occupant.type == ItemType.APP || occupant.type == ItemType.FOLDER)
             return DropTarget.Cell(
-                HomeItem.DOCK, idx, 0, merge,
-                Rect(dock.left + idx * sw, dock.top, dock.left + (idx + 1) * sw, dock.bottom),
+                HomeItem.DOCK, idx, 0, centerMerge,
+                if (centerMerge) itemBounds(occupant) else Rect(dock.left + idx * sw, dock.top, dock.left + (idx + 1) * sw, dock.bottom),
             )
         }
         if (grid.contains(p)) {
-            val fx = (p.x - grid.left) / cellW - (item.w - 1) / 2f
-            val fy = (p.y - grid.top) / cellH - (item.h - 1) / 2f
+            val pointerX = (p.x - grid.left) / cellW
+            val pointerY = (p.y - grid.top) / cellH
+            val fx = pointerX - (item.w - 1) / 2f
+            val fy = pointerY - (item.h - 1) / 2f
             val cx = floor(fx).toInt().coerceIn(0, settings.columns - item.w)
             val cy = floor(fy).toInt().coerceIn(0, settings.rows - item.h)
-            val inX = fx - floor(fx)
-            val inY = fy - floor(fy)
-            val merge = item.w == 1 && item.h == 1 && inX in 0.3f..0.7f && inY in 0.3f..0.7f
+            val inX = pointerX - floor(pointerX)
+            val inY = pointerY - floor(pointerY)
+            // Для значка 1×1: вся площадь самого значка (18%..82%) — уверенное создание папки,
+            // а коридор между значками (<18% или >82%) — перестановка со сдвигом соседей.
+            if (item.type == ItemType.APP && item.w == 1 && item.h == 1) {
+                val occupant = GridLogic.itemAt(items, page, cx, cy, item.id)
+                val inCore = inX in 0.18f..0.82f && inY in 0.18f..0.82f
+                if (inCore && occupant != null && (occupant.type == ItemType.APP || occupant.type == ItemType.FOLDER)) {
+                    return DropTarget.Cell(page, occupant.x, occupant.y, true, itemBounds(occupant))
+                }
+            }
+            if (item.type == ItemType.APP && (item.w > 1 || item.h > 1)) {
+                val occupant = GridLogic.itemAt(items, page, pointerX.toInt(), pointerY.toInt(), item.id)
+                if (occupant != null && (occupant.type == ItemType.APP || occupant.type == ItemType.FOLDER)) {
+                    val rect = itemBounds(occupant)
+                    if (kotlin.math.abs(p.x - rect.center.x) <= rect.width * 0.36f &&
+                        kotlin.math.abs(p.y - rect.center.y) <= rect.height * 0.36f
+                    ) return DropTarget.Cell(page, occupant.x, occupant.y, true, rect)
+                }
+            }
             return DropTarget.Cell(
-                page, cx, cy, merge,
+                page, cx, cy, false,
                 Rect(Offset(grid.left + cx * cellW, grid.top + cy * cellH), Size(item.w * cellW, item.h * cellH)),
             )
         }

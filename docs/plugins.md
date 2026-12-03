@@ -37,4 +37,10 @@ canvas.addEventListener("launchertap", () => {
 draw();
 ```
 
-Plugins run locally in separate WebViews. The launcher blocks network, file, and content-provider access and exposes no native launcher or Android APIs to scripts.
+## Happ VPN
+
+Import [the Happ VPN button](../examples/plugins/happ-vpn.js) and enable **Allow taps**. Set up a working profile in Happ first. This example requires a launcher build with Happ support.
+
+During a `launchertap` handler, `detail.requestHappToggle()` asks the launcher to send Happ's VPN toggle command. The optional `launcherhappresult` event reports `detail.status` as `sent` or `unavailable`. The result describes command delivery. The connection state is shown in Happ or Android.
+
+Plugins run locally in separate WebViews. The launcher blocks network, file, and content-provider access and offers no general Android bridge.

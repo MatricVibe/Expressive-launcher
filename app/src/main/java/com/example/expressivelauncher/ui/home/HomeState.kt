@@ -132,6 +132,8 @@ interface HomeActions {
      * иначе между появлением лаунчера и стартом пружины проходит кадр, на котором стол уже уехал, а карточки нет.
      */
     var resumeHook: (() -> Unit)?
+    /** Вызывается синхронно в onStop: иначе LaunchedEffect(hiddenSignal) успевал сработать уже ПОСЛЕ onResume и вешал portal.hidden = true. */
+    var hiddenHook: (() -> Unit)?
     /** Растёт после закрытия системного диалога выбора лаунчера: экраны перечитывают, стали ли мы основными. */
     val defaultHomeSignal: Int
     val isPaused: Boolean
@@ -144,13 +146,14 @@ interface HomeActions {
     fun setLanguage(language: com.example.expressivelauncher.data.AppLanguage)
     fun setWallpaperScroll(position: Float, pages: Int)
     /** Под строкой состояния сейчас не обои, а поверхность приложения. */
-    fun setOverSurface(over: Boolean)
+    fun setOverSurface(over: Boolean, forceLightIcons: Boolean)
     fun pickIconTheme()
     fun pickAppIcon(app: AppInfo)
     fun openSettings()
     fun addWidget(info: android.appwidget.AppWidgetProviderInfo, spanX: Int, spanY: Int, page: Int)
     fun pickWallpaper()
     fun expandNotifications()
+    fun openRecents()
     fun lockScreen()
     fun openClock()
     fun openUrl(url: String)
@@ -158,6 +161,7 @@ interface HomeActions {
     fun requestBadgeAccess()
     fun openDefaultLauncherSettings()
     fun openAccessibilitySettings()
+    fun previewLockScreen()
     fun exportLayout()
     fun importLayout()
     fun pickFont()
@@ -165,6 +169,7 @@ interface HomeActions {
         when (action) {
             GestureAction.NONE -> Unit
             GestureAction.NOTIFICATIONS -> expandNotifications()
+            GestureAction.RECENTS -> openRecents()
             GestureAction.DRAWER -> openDrawer()
             GestureAction.LOCK -> lockScreen()
             GestureAction.SETTINGS -> openSettings()

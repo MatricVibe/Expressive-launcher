@@ -202,32 +202,35 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             val dock = page == HomeItem.DOCK
             val cols = if (dock) s.dockCount else s.columns
             val rows = if (dock) 1 else s.rows
-            val tx = x.coerceIn(0, (cols - item.w).coerceAtLeast(0))
-            val ty = if (dock) 0 else y.coerceIn(0, (rows - item.h).coerceAtLeast(0))
-            val occupant = GridLogic.itemAt(list, page, tx, ty, ignoreId = id)
+            if (dock && item.type != ItemType.APP && item.type != ItemType.FOLDER) return@update list
+            val w = if (dock) 1 else item.w
+            val h = if (dock) 1 else item.h
+            val tx = x.coerceIn(0, (cols - w).coerceAtLeast(0))
+            val ty = y.coerceIn(0, (rows - h).coerceAtLeast(0))
+            val occupant = if (merge) GridLogic.itemAt(list, page, x, y, ignoreId = id) else null
 
             if (merge && occupant != null && item.type == ItemType.APP && (occupant.type == ItemType.APP || occupant.type == ItemType.FOLDER)) {
                 val merged = if (occupant.type == ItemType.APP) {
                     list.filter { it.id != id && it.id != occupant.id } + HomeItem(
                         newId(), ItemType.FOLDER, occupant.page, occupant.x, occupant.y,
-                        children = listOf(occupant.appKey!!, item.appKey!!),
+                        children = listOf(occupant.appKey!!, item.appKey!!).distinct(),
                     )
                 } else {
                     list.filter { it.id != id }.map {
-                        if (it.id == occupant.id) it.copy(children = it.children + item.appKey!!) else it
+                        if (it.id == occupant.id) it.copy(children = (it.children + item.appKey!!).distinct()) else it
                     }
                 }
-                return@update GridLogic.compactPages(merged)
+                return@update GridLogic.compactPages(merged.mapNotNull(GridLogic::dissolveFolder))
             }
             // Соседи расступаются ровно так же, как показывал предпросмотр во время перетаскивания
-            val moved = GridLogic.reflow(list, id, page, tx, ty, item.w, item.h, cols, rows)
+            val moved = GridLogic.reflow(list, id, page, tx, ty, w, h, cols, rows)
             val spot = if (moved != null) tx to ty
-            else GridLogic.nearestFree(list, page, tx, ty, item.w, item.h, cols, rows, id) ?: return@update list
+            else GridLogic.nearestFree(list, page, tx, ty, w, h, cols, rows, id) ?: return@update list
             // Последний элемент могли унести со страницы: пустая страница не должна оставаться
             GridLogic.compactPages(list.map {
                 val shifted = moved?.get(it.id)
                 when {
-                    it.id == id -> it.copy(page = page, x = spot.first, y = spot.second)
+                    it.id == id -> it.copy(page = page, x = spot.first, y = spot.second, w = w, h = h)
                     shifted != null -> it.copy(x = shifted.first, y = shifted.second)
                     else -> it
                 }
@@ -357,15 +360,40 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         list.map { if (it.id == id) it.copy(folderLabel = show) else it }
     }
 
-    fun removeFromFolder(folderId: String, appKey: String) {
-        val s = settings.value
+    fun reorderFolder(folderId: String, appKey: String, targetKey: String) {
+        if (appKey == targetKey || settings.value.lockLayout) return
         layout.update { list ->
-            val folder = list.firstOrNull { it.id == folderId } ?: return@update list
-            val rest = folder.children - appKey
-            var out = list.map { if (it.id == folderId) it.copy(children = rest) else it }
-            val (p, x, y) = GridLogic.findFree(out, s.columns, s.rows, 1, 1, startPage = folder.page.coerceAtLeast(0))
-            out = out + HomeItem(newId(), ItemType.APP, p, x, y, appKey = appKey)
-            GridLogic.compactPages(out.mapNotNull(GridLogic::dissolveFolder))
+            list.map { folder ->
+                if (folder.id != folderId || folder.type != ItemType.FOLDER) return@map folder
+                val index = folder.children.indexOf(targetKey)
+                if (index < 0 || appKey !in folder.children) return@map folder
+                folder.copy(children = folder.children.toMutableList().apply {
+                    remove(appKey)
+                    add(index, appKey)
+                })
+            }
+        }
+    }
+
+    fun removeFromFolder(folderId: String, appKey: String, destination: Triple<Int, Int, Int>? = null) {
+        val s = settings.value
+        if (s.lockLayout) return
+        layout.update { list ->
+            val folder = list.firstOrNull { it.id == folderId && it.type == ItemType.FOLDER }
+                ?: return@update list
+            if (appKey !in folder.children) return@update list
+            val out = list.mapNotNull {
+                if (it.id == folderId) GridLogic.dissolveFolder(it.copy(children = it.children - appKey))
+                else it
+            }
+            val spot = destination?.let { (page, x, y) ->
+                GridLogic.nearestFree(out, page, x, y, 1, 1, s.columns, s.rows, null)
+                    ?.let { Triple(page, it.first, it.second) }
+            }
+            val (p, x, y) = spot ?: GridLogic.findFree(
+                out, s.columns, s.rows, 1, 1, startPage = (destination?.first ?: folder.page).coerceAtLeast(0),
+            )
+            GridLogic.compactPages(out + HomeItem(newId(), ItemType.APP, p, x, y, appKey = appKey))
         }
     }
 
@@ -378,7 +406,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             if (target.type != ItemType.APP && target.type != ItemType.FOLDER) return@update list
             val free = GridLogic.nearestFree(list, HomeItem.DOCK, 0, 0, 1, 1, s.dockCount, 1, id)
             if (free == null) { full = true; return@update list }
-            GridLogic.compactPages(list.map { if (it.id == id) it.copy(page = HomeItem.DOCK, x = free.first, y = 0) else it })
+            GridLogic.compactPages(list.map { if (it.id == id) it.copy(page = HomeItem.DOCK, x = free.first, y = 0, w = 1, h = 1) else it })
         }
         if (full) com.example.expressivelauncher.ui.components.LauncherToast.show(getApplication<Application>().getString(R.string.dock_full))
     }
@@ -396,6 +424,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resizeWidget(id: String, dw: Int, dh: Int) {
         val s = settings.value
+        if (s.lockLayout) return
         layout.update { list ->
             val it0 = list.firstOrNull { it.id == id } ?: return@update list
             val nw = (it0.w + dw).coerceIn(1, s.columns)
@@ -412,9 +441,11 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setItemBounds(id: String, x: Int, y: Int, w: Int, h: Int): Boolean {
         val s = settings.value
+        if (s.lockLayout) return false
         var ok = false
         layout.update { list ->
             val it0 = list.firstOrNull { it.id == id } ?: return@update list
+            if (it0.inDock || it0.type == ItemType.CLOCK) return@update list
             if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > s.columns || y + h > s.rows) return@update list
             if (it0.x == x && it0.y == y && it0.w == w && it0.h == h) { ok = true; return@update list }
             val moves = GridLogic.reflow(list, id, it0.page, x, y, w, h, s.columns, s.rows) ?: return@update list

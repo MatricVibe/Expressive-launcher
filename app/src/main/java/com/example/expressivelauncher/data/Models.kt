@@ -19,6 +19,7 @@ data class AppInfo(
 ) {
     val component: ComponentName get() = ComponentName(packageName, className)
     val sortKey: String = label.lowercase()
+    internal val searchTerms by lazy(LazyThreadSafetyMode.PUBLICATION) { AppSearchTerms(sortKey, packageName) }
     val letter: Char = label.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.let {
         if (it.isDigit()) '#' else it
     } ?: '#'
@@ -66,7 +67,34 @@ enum class ColorSource { WALLPAPER, CUSTOM }
 enum class DrawerStyle { GRID, LIST }
 enum class DrawerSort { ALPHABETICAL, RECENT }
 enum class SearchPosition { TOP, BOTTOM }
-enum class GestureAction { NONE, NOTIFICATIONS, DRAWER, LOCK, SETTINGS, SEARCH }
+enum class LockClockFace { LIQUID, EXPRESSIVE, SOFT, BOLD, SERIF, MONO, STACKED, OUTLINE }
+enum class LockUnlockStyle { FINGERPRINT, LOCK, PILL, SYSTEM }
+enum class LockShortcut { NONE, FLASHLIGHT, CAMERA, CALCULATOR, CLOCK, SETTINGS }
+
+data class LockScreenOptions(
+    val enabled: Boolean = false,
+    val face: LockClockFace = LockClockFace.LIQUID,
+    val width: Float = 1f,
+    val height: Float = 1.35f,
+    val depth: Float = 1.15f,
+    val roundness: Float = 0.75f,
+    val date: Boolean = true,
+    val battery: Boolean = true,
+    val alarm: Boolean = false,
+    val calendar: Boolean = false,
+    val network: Boolean = false,
+    val weekInfo: Boolean = false,
+    val unlockStyle: LockUnlockStyle = LockUnlockStyle.FINGERPRINT,
+    val unlockShape: Boolean = true,
+    val fingerprintSize: Float = 1f,
+    val fingerprintOffsetY: Float = 0f,
+    val notificationsPosition: Float = 0f,
+    val useAccent: Boolean = false,
+    val leftShortcut: LockShortcut = LockShortcut.FLASHLIGHT,
+    val rightShortcut: LockShortcut = LockShortcut.CAMERA,
+)
+
+enum class GestureAction { NONE, NOTIFICATIONS, DRAWER, LOCK, SETTINGS, SEARCH, RECENTS }
 enum class ClockStyle { BIG, COMPACT, OFF }
 enum class ClockAlign { START, CENTER, END }
 enum class MotionStyle { EXPRESSIVE, STANDARD }
@@ -196,6 +224,7 @@ data class Settings(
     val autoLaunchSingle: Boolean = true,
     val hiddenApps: Set<String> = emptySet(),
     // Жесты
+    val lockScreen: LockScreenOptions = LockScreenOptions(),
     val swipeUp: GestureAction = GestureAction.DRAWER,
     val swipeDown: GestureAction = GestureAction.NOTIFICATIONS,
     val doubleTap: GestureAction = GestureAction.LOCK,

@@ -79,16 +79,17 @@ fun fontBaselineShift(file: File): BaselineShift? = runCatching {
 fun expressiveTypography(family: FontFamily, shift: Int, boldHeadlines: Boolean = false, baseline: BaselineShift? = null): Typography {
     val b = Typography()
     fun TextStyle.s() = styled(family, shift, baseline)
-    // Тема Expressive: заголовки крупные и плотные — обычные стили заголовков берут веса Emphasized
-    fun pick(regular: TextStyle, emphasized: TextStyle) = (if (boldHeadlines) emphasized else regular).s()
+    // Сохраняем настоящую иерархию Material 3 Expressive: базовые стили остаются спокойными,
+    // а *Emphasized в Expressive получают выразительный вес (+1 ступень) и плотный трекинг
+    fun TextStyle.e() = styled(family, shift + if (boldHeadlines) 1 else 0, baseline)
     return Typography(
-        displayLarge = pick(b.displayLarge, b.displayLargeEmphasized),
-        displayMedium = pick(b.displayMedium, b.displayMediumEmphasized),
-        displaySmall = pick(b.displaySmall, b.displaySmallEmphasized),
-        headlineLarge = pick(b.headlineLarge, b.headlineLargeEmphasized),
-        headlineMedium = pick(b.headlineMedium, b.headlineMediumEmphasized),
-        headlineSmall = pick(b.headlineSmall, b.headlineSmallEmphasized),
-        titleLarge = pick(b.titleLarge, b.titleLargeEmphasized),
+        displayLarge = b.displayLarge.s(),
+        displayMedium = b.displayMedium.s(),
+        displaySmall = b.displaySmall.s(),
+        headlineLarge = b.headlineLarge.s(),
+        headlineMedium = b.headlineMedium.s(),
+        headlineSmall = b.headlineSmall.s(),
+        titleLarge = b.titleLarge.s(),
         titleMedium = b.titleMedium.s(),
         titleSmall = b.titleSmall.s(),
         bodyLarge = b.bodyLarge.s(),
@@ -97,21 +98,21 @@ fun expressiveTypography(family: FontFamily, shift: Int, boldHeadlines: Boolean 
         labelLarge = b.labelLarge.s(),
         labelMedium = b.labelMedium.s(),
         labelSmall = b.labelSmall.s(),
-        displayLargeEmphasized = b.displayLargeEmphasized.s(),
-        displayMediumEmphasized = b.displayMediumEmphasized.s(),
-        displaySmallEmphasized = b.displaySmallEmphasized.s(),
-        headlineLargeEmphasized = b.headlineLargeEmphasized.s(),
-        headlineMediumEmphasized = b.headlineMediumEmphasized.s(),
-        headlineSmallEmphasized = b.headlineSmallEmphasized.s(),
-        titleLargeEmphasized = b.titleLargeEmphasized.s(),
-        titleMediumEmphasized = b.titleMediumEmphasized.s(),
-        titleSmallEmphasized = b.titleSmallEmphasized.s(),
-        bodyLargeEmphasized = b.bodyLargeEmphasized.s(),
-        bodyMediumEmphasized = b.bodyMediumEmphasized.s(),
-        bodySmallEmphasized = b.bodySmallEmphasized.s(),
-        labelLargeEmphasized = b.labelLargeEmphasized.s(),
-        labelMediumEmphasized = b.labelMediumEmphasized.s(),
-        labelSmallEmphasized = b.labelSmallEmphasized.s(),
+        displayLargeEmphasized = b.displayLargeEmphasized.e(),
+        displayMediumEmphasized = b.displayMediumEmphasized.e(),
+        displaySmallEmphasized = b.displaySmallEmphasized.e(),
+        headlineLargeEmphasized = b.headlineLargeEmphasized.e(),
+        headlineMediumEmphasized = b.headlineMediumEmphasized.e(),
+        headlineSmallEmphasized = b.headlineSmallEmphasized.e(),
+        titleLargeEmphasized = b.titleLargeEmphasized.e(),
+        titleMediumEmphasized = b.titleMediumEmphasized.e(),
+        titleSmallEmphasized = b.titleSmallEmphasized.e(),
+        bodyLargeEmphasized = b.bodyLargeEmphasized.e(),
+        bodyMediumEmphasized = b.bodyMediumEmphasized.e(),
+        bodySmallEmphasized = b.bodySmallEmphasized.e(),
+        labelLargeEmphasized = b.labelLargeEmphasized.e(),
+        labelMediumEmphasized = b.labelMediumEmphasized.e(),
+        labelSmallEmphasized = b.labelSmallEmphasized.e(),
     )
 }
 

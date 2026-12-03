@@ -1,7 +1,10 @@
 package com.example.expressivelauncher.ui.home
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.webkit.RenderProcessGoneDetail
@@ -63,9 +66,30 @@ private class PluginWebView(context: Context, script: String, onRendererGone: ()
             val x = (event.x * 240f / width).coerceIn(0f, 240f)
             val y = (event.y * 240f / height).coerceIn(0f, 240f)
             evaluateJavascript(
-                "document.getElementById('desktop')?.dispatchEvent(new CustomEvent('launchertap', {detail:{x:$x,y:$y}}));",
-                null,
-            )
+                """
+                (() => {
+                    const canvas = document.getElementById('desktop');
+                    if (!canvas) return false;
+                    let requested = false;
+                    canvas.dispatchEvent(new CustomEvent('launchertap', {detail: {
+                        x: $x, y: $y,
+                        requestHappToggle() { requested = true; }
+                    }}));
+                    return requested;
+                })();
+                """.trimIndent(),
+            ) { requested ->
+                if (requested == "true" && interactive && isAttachedToWindow && isShown &&
+                    windowVisibility == VISIBLE && hasWindowFocus()
+                ) {
+                    val status = if (toggleHapp()) "sent" else "unavailable"
+                    evaluateJavascript(
+                        "document.getElementById('desktop')?.dispatchEvent(new CustomEvent(" +
+                            "'launcherhappresult', {detail:{status:'$status'}}));",
+                        null,
+                    )
+                }
+            }
             performClick()
             return true
         }
@@ -137,6 +161,19 @@ private class PluginWebView(context: Context, script: String, onRendererGone: ()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent) = interactive && detector.onTouchEvent(event)
+
+    private fun toggleHapp(): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("happ://toggle_without_ui"))
+            .setPackage("com.happproxy")
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 
     override fun performClick(): Boolean {
         super.performClick()

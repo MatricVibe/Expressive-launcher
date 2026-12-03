@@ -8,6 +8,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,8 +51,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -62,6 +76,9 @@ import com.example.expressivelauncher.ui.LocalFx
 import com.example.expressivelauncher.ui.components.AppIconImage
 import com.example.expressivelauncher.ui.components.AppLabel
 import com.example.expressivelauncher.ui.components.bouncyClickable
+import com.example.expressivelauncher.ui.components.HapticGroup
+import com.example.expressivelauncher.ui.components.HapticKind
+import com.example.expressivelauncher.ui.LocalHaptics
 import com.example.expressivelauncher.ui.components.staggerIn
 import com.example.expressivelauncher.ui.theme.LocalThemeSpec
 import com.example.expressivelauncher.ui.theme.accentColors
@@ -83,6 +100,7 @@ fun FolderOverlay(
     onDismiss: () -> Unit,
     onLaunch: (AppInfo, Rect?) -> Unit,
     onAppInfo: (AppInfo) -> Unit,
+    onDropOutside: (AppInfo, Offset) -> Unit,
 ) {
     val settings = LocalSettings.current
     val spec = LocalThemeSpec.current
@@ -91,7 +109,7 @@ fun FolderOverlay(
     // Expressive: папка — насыщенная панель акцента, как док и меню стола; у стекла и Lite свой цвет
     val accent = if (spec.accentChrome) accentColors() else null
     val fg = accent?.onPanel ?: cs.onSurface
-    val apps = folder.children.mapNotNull(appMap::get)
+    val apps = remember(folder.children, appMap) { folder.children.distinct().mapNotNull(appMap::get) }
     val default = stringResource(R.string.folder_default_name)
     var title by remember(folder.id) { mutableStateOf(folder.title) }
     var showSettings by remember(folder.id) { mutableStateOf(false) }
@@ -100,26 +118,51 @@ fun FolderOverlay(
     // Lite: никаких полупрозрачных слоёв поверх обоев — папка просто сплошная панель
     val lite = spec.lite
     val large = folder.largeFolder
-    // Большая папка открывается шире и показывает больше значков в строке
-    val gridCols = folder.folderColumns.takeIf { it in 3..5 } ?: 3
+    // Большая папка открывается шире и показывает больше значков в строке: по умолчанию 4, обычная — 3
+    val gridCols = folder.folderColumns.takeIf { it in 3..5 } ?: if (large) 4 else 3
     // Крупные значки: чем меньше столбцов, тем крупнее плитка приложения в открытой папке
     val iconBase = when (gridCols) { 3 -> 76f; 4 -> 66f; else -> 58f }
     val iconSize = (iconBase * settings.iconScale).dp
+    val haptics = LocalHaptics.current
+    val dropOutside by androidx.compose.runtime.rememberUpdatedState(onDropOutside)
+    val liveApps by androidx.compose.runtime.rememberUpdatedState(appMap)
+    var menuKey by remember(folder.id) { mutableStateOf<String?>(null) }
+    val gridState = rememberLazyGridState()
+    val cells = remember(folder.id) { mutableMapOf<String, Rect>() }
+    var dragged by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
+    var pointer by remember(folder.id) { mutableStateOf(Offset.Zero) }
+    var gridBounds by remember(folder.id) { mutableStateOf(Rect.Zero) }
+    var panelBounds by remember(folder.id) { mutableStateOf(Rect.Zero) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(dragged?.key) {
+        if (dragged == null) return@LaunchedEffect
+        val edge = with(density) { 36.dp.toPx() }
+        val speed = with(density) { 7.dp.toPx() }
+        while (true) {
+            val p = pointer
+            val bounds = gridBounds
+            if (p in bounds) {
+                when {
+                    p.y < bounds.top + edge -> gridState.scrollBy(-speed)
+                    p.y > bounds.bottom - edge -> gridState.scrollBy(speed)
+                }
+            }
+            kotlinx.coroutines.delay(24)
+        }
+    }
     val iconSizePx = with(androidx.compose.ui.platform.LocalDensity.current) { iconSize.toPx() }
     val iconTopPx = with(androidx.compose.ui.platform.LocalDensity.current) { 4.dp.toPx() }
     // Lite — единое умеренное скругление всех панелей; Expressive и стекло — крупные «таблетки»
     val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(spec.uniformCorner ?: 44.dp)
 
-    // Прогресс формы: 0 — папка совпадает со своей плиткой, 1 — раскрыта
+    // Прогресс формы: 0 — папка совпадает со своей плиткой, 1 — раскрыта (физика motionScheme M3 Expressive)
     val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    val openSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val closeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     LaunchedEffect(open) {
         progress.animateTo(
             if (open) 1f else 0f,
-            if (open) androidx.compose.animation.core.tween(
-                340, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0.15f, 1f),
-            ) else androidx.compose.animation.core.tween(
-                380, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.6f, 1f),
-            ),
+            if (open) openSpec else closeSpec,
         )
         // Форма втянулась в плитку — только теперь окно можно убирать из композиции
         if (!open) onClosed()
@@ -133,12 +176,20 @@ fun FolderOverlay(
     val scrim = if (lite) 0f else if (blur) 0.18f else 0.28f
     // У темы со сплошной плиткой и панелью из-под неё можно «вытягивать» форму: цвета совпадают
     val solidTile = spec.accentChrome || spec.lite
+    // Liquid Glass: панель растягивается сама (и остаётся стеклом на всём пути), а не подменяется
+    // сплошной заливкой на время раскрытия — раньше папка первые ~250 мс выглядела плоской
+    val glassPanel = spec.glass
 
-    Box(Modifier.fillMaxSize()) {
+    // Папка только что открылась: касание, которым её открыли (и случайный второй палец),
+    // не должно сразу закрыть её новым полноэкранным слоем
+    val openedAt = remember(folder.id) { android.os.SystemClock.uptimeMillis() }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { rootOrigin = it.positionInRoot() }) {
         // Затемнение и «жидкая» форма — только рисование: содержимое папки не рекомпонуется каждый кадр
         androidx.compose.foundation.Canvas(
             Modifier.fillMaxSize()
-                .clickable(interactionSource = null, indication = null, onClick = onDismiss),
+                .clickable(interactionSource = null, indication = null) {
+                    if (android.os.SystemClock.uptimeMillis() - openedAt >= FOLDER_TAP_GUARD_MS) onDismiss()
+                },
         ) {
             val p = progress.value
             val dim = smoothStep(0.15f, 0.8f, p)
@@ -148,7 +199,7 @@ fun FolderOverlay(
             val rect = if (to != null && to.width > 0f && to.height > 0f) morphRect(source, to, p) else source
             // У самой плитки форма гаснет: её место занимает настоящая плитка папки, стык незаметен
             val blob = smoothStep(0f, 0.04f, p) * (1f - smoothStep(0.92f, 1f, p))
-            if (blob > 0.001f) {
+            if (!glassPanel && blob > 0.001f) {
                 drawRoundRect(
                     color = panelColor,
                     topLeft = rect.topLeft,
@@ -178,25 +229,41 @@ fun FolderOverlay(
             com.example.expressivelauncher.ui.components.GlassPanel(
                 shape = panelShape,
                 color = accent?.panel ?: cs.surfaceContainerHigh,
-                glassAlpha = when {
-                    // Папка в Expressive — матовое стекло на размытом столе: видно, что под ней размытие,
-                    // а не сплошная тональная панель
-                    spec.accentChrome -> 0.8f
-                    else -> 0.68f
-                },
-                solidAlpha = 0.92f,
+                glassAlpha = if (spec.accentChrome) 0.78f else 0.68f,
+                solidAlpha = if (spec.accentChrome) 1f else 0.96f,
+                elevation = if (spec.glass) 0.dp else 6.dp,
                 contentColor = fg,
                 // Стол под папкой уже размыт одним слоем: сквозь стекло видно его, обои не подкладываем
                 overBlur = blur,
                 modifier = Modifier.padding(20.dp).widthIn(max = if (large) 640.dp else 480.dp).fillMaxWidth()
-                    .onGloballyPositioned { target = it.boundsInParent() }
-                    // Содержимое не растягивается: оно проявляется, когда форма уже почти на месте
-                    .graphicsLayer { alpha = smoothStep(0.65f, 0.95f, progress.value) }
-                    .accentGlow(panelShape)
+                    .onGloballyPositioned { target = it.boundsInParent(); panelBounds = it.boundsInRoot() }
+                    // Стекло растягивается из плитки целиком: на всём пути виден настоящий Liquid Glass,
+                    // а не сплошная заливка, которая потом подменялась панелью
+                    .graphicsLayer {
+                        if (glassPanel) {
+                            val t = target
+                            if (t != null && t.width > 0f && t.height > 0f) {
+                                val r = morphRect(source, t, progress.value)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                scaleX = r.width / t.width
+                                scaleY = r.height / t.height
+                                translationX = r.left - t.left
+                                translationY = r.top - t.top
+                            }
+                            // Панель не прячем, даже если размер ещё не измерен: иначе папка
+                            // открывалась бы пустым затемнением без стекла. В самом начале она
+                            // гаснет, чтобы не мигнуть сразу во весь размер
+                            alpha = smoothStep(0f, 0.06f, progress.value)
+                        } else {
+                            alpha = smoothStep(0.65f, 0.95f, progress.value)
+                        }
+                    }
                     .clickable(interactionSource = null, indication = null) { },
             ) {
                 Column(
-                    Modifier.padding(20.dp),
+                    Modifier
+                        .graphicsLayer { alpha = if (glassPanel) smoothStep(0.6f, 0.95f, progress.value) else 1f }
+                        .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -275,29 +342,82 @@ fun FolderOverlay(
                     }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(gridCols),
-                        modifier = Modifier.heightIn(max = if (large) 600.dp else 480.dp),
+                        state = gridState,
+                        userScrollEnabled = dragged == null,
+                        modifier = Modifier.heightIn(max = if (large) 600.dp else 480.dp)
+                            .onGloballyPositioned { gridBounds = it.boundsInRoot() }
+                            .then(if (!open || settings.lockLayout) Modifier else Modifier.pointerInput(folder.id) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = gridBounds.topLeft + down.position
+                                    val key = cells.entries.firstOrNull { start in it.value }?.key ?: return@awaitEachGesture
+                                    val app = liveApps[key] ?: return@awaitEachGesture
+                                    val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                                    pointer = gridBounds.topLeft + held.position
+                                    dragged = app
+                                    haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                                    var moved = false
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == held.id } ?: break
+                                            if (change.isConsumed || event.changes.size > 1) break
+                                            change.consume()
+                                            pointer = gridBounds.topLeft + change.position
+                                            moved = moved || (pointer - start).getDistance() > viewConfiguration.touchSlop
+                                            if (!change.pressed) {
+                                                val point = pointer
+                                                when {
+                                                    !moved -> menuKey = key
+                                                    point !in panelBounds -> dropOutside(app, point)
+                                                    point in gridBounds -> {
+                                                        val nearest = cells.entries.asSequence()
+                                                            .filter { it.value.width > 0 && it.value.height > 0 }
+                                                            .minByOrNull { (point - it.value.center).getDistanceSquared() }
+                                                        if (nearest != null && nearest.key != key) {
+                                                            vm.reorderFolder(folder.id, key, nearest.key)
+                                                            haptics.play(HapticKind.DROP, HapticGroup.DRAG)
+                                                        }
+                                                    }
+                                                }
+                                                break
+                                            }
+                                        }
+                                    } finally {
+                                        dragged = null
+                                    }
+                                }
+                            }),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         itemsIndexed(apps, key = { _, a -> a.key }) { i, app ->
-                            var menu by remember { mutableStateOf(false) }
+                            androidx.compose.runtime.DisposableEffect(app.key) {
+                                onDispose { cells.remove(app.key) }
+                            }
                             Column(
                                 Modifier
                                     .animateItem()
                                     .staggerIn(i, stepMs = 30L)
-                                    .bouncyClickable({ r -> onLaunch(app, Rect(r.center.x - iconSizePx / 2f, r.top + iconTopPx, r.center.x + iconSizePx / 2f, r.top + iconTopPx + iconSizePx)) }, { menu = true })
+                                    .onGloballyPositioned { cells[app.key] = it.boundsInRoot() }
+                                    .bouncyClickable(
+                                        { r -> onLaunch(app, Rect(r.center.x - iconSizePx / 2f, r.top + iconTopPx, r.center.x + iconSizePx / 2f, r.top + iconTopPx + iconSizePx)) },
+                                        if (settings.lockLayout) { _ -> menuKey = app.key } else null,
+                                    )
+                                    .graphicsLayer { alpha = if (dragged?.key == app.key) 0.28f else 1f }
                                     .padding(4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 AppIconImage(app, iconSize)
                                 AppLabel(app.displayLabel, Modifier.padding(top = 4.dp), color = fg)
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = MaterialTheme.shapes.large) {
+                                DropdownMenu(expanded = menuKey == app.key, onDismissRequest = { menuKey = null }, shape = MaterialTheme.shapes.large) {
                                     DropdownMenuItem(
+                                        enabled = !settings.lockLayout,
                                         text = { Text(stringResource(R.string.menu_take_out)) },
-                                        onClick = { menu = false; vm.removeFromFolder(folder.id, app.key) },
+                                        onClick = { menuKey = null; vm.removeFromFolder(folder.id, app.key) },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.menu_app_info)) },
-                                        onClick = { menu = false; onAppInfo(app) },
+                                        onClick = { menuKey = null; onAppInfo(app) },
                                     )
                                 }
                             }
@@ -306,8 +426,20 @@ fun FolderOverlay(
                 }
             }
         }
+        dragged?.let { app ->
+            AppIconImage(
+                app, iconSize,
+                Modifier.offset {
+                    val local = pointer - rootOrigin
+                    IntOffset((local.x - iconSizePx / 2f).roundToInt(), (local.y - iconSizePx / 2f).roundToInt())
+                },
+            )
+        }
     }
 }
+
+/** Касание фона в первые мгновения после открытия папку не закрывает: это тот же тап, которым её открыли. */
+private const val FOLDER_TAP_GUARD_MS = 260L
 
 /** Плавный шаг 0..1 для [x] в промежутке [from]..[to]. */
 private fun smoothStep(from: Float, to: Float, x: Float): Float {

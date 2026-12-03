@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -147,7 +148,7 @@ object SearchLaunch {
  * Строка поиска внизу стола, как на Pixel: слева логотип поиска, нажатие открывает поиск Google
  * (или поиск по приложениям), справа — свои кнопки: голос, Lens, режим ИИ, любые приложения.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PixelSearchBar(
     appMap: Map<String, AppInfo>,
@@ -155,6 +156,7 @@ fun PixelSearchBar(
     onApps: () -> Unit,
     onLaunchApp: (AppInfo, Rect?) -> Unit,
     modifier: Modifier,
+    onLongSearch: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
@@ -176,18 +178,31 @@ fun PixelSearchBar(
     // В Liquid Glass — стеклянная «таблетка» внутри стеклянного дока: обои второй раз не подкладываются,
     // тени нет (её обрезал край дока, и низ строки выглядел неровным)
     com.example.expressivelauncher.ui.components.ThemedSurface(
-        onClick = {
-            haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-            if (!s.searchGoogle || !SearchLaunch.engine(context, engine)) onAppsSearch()
-        },
         shape = shape,
         color = container,
         contentColor = onContainer,
-        interactionSource = source,
         overBlur = insideDock,
         shadow = false,
         frosted = false,
-        modifier = modifier.fillMaxWidth().height(56.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = source,
+                indication = androidx.compose.material3.ripple(),
+                onClick = {
+                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                    if (!s.searchGoogle || !SearchLaunch.engine(context, engine)) onAppsSearch()
+                },
+                onLongClick = onLongSearch?.let { cb ->
+                    {
+                        haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                        cb()
+                    }
+                },
+            ),
     ) {
         Row(
             Modifier.padding(start = 14.dp, end = 6.dp),

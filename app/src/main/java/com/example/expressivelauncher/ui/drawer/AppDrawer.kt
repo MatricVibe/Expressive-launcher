@@ -178,6 +178,7 @@ fun AppDrawer(
     val motion = MaterialTheme.motionScheme
     val spatial = motion.defaultSpatialSpec<Float>()
     val keyboard = LocalSoftwareKeyboardController.current
+    val isGlassTheme = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     val focus = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
     var overflow by remember { mutableStateOf(false) }
@@ -186,14 +187,14 @@ fun AppDrawer(
     val engine = SearchEngines[settings.searchEngine.coerceIn(SearchEngines.indices)]
 
     // Фокус на поиск: по нажатию на капсулу на рабочем столе или автоматически (настройка)
-    LaunchedEffect(searchRequest) {
-        if (searchRequest > 0) { delay(120); runCatching { focus.requestFocus() } }
+    LaunchedEffect(searchRequest, isGlassTheme) {
+        if (!isGlassTheme && searchRequest > 0) { delay(120); runCatching { focus.requestFocus() } }
     }
     val focusManager = LocalFocusManager.current
     val autoKeyboard = settings.autoKeyboard
-    LaunchedEffect(autoKeyboard) {
+    LaunchedEffect(autoKeyboard, isGlassTheme) {
         snapshotFlow { drawer.progress >= 0.999f }.collect { open ->
-            if (open && autoKeyboard) runCatching { focus.requestFocus() }
+            if (!isGlassTheme && open && autoKeyboard) runCatching { focus.requestFocus() }
         }
     }
     // Меню остаётся в композиции и после закрытия, поэтому поиск сбрасываем сами
@@ -265,6 +266,36 @@ fun AppDrawer(
     }
 
     val cs = MaterialTheme.colorScheme
+    // В теме Liquid Glass меню приложений (свайп вверх) — настоящая Библиотека приложений iOS 26 (скриншот 1)
+    if (isGlassTheme) {
+        var resetTick by remember { mutableStateOf(0) }
+        LaunchedEffect(Unit) {
+            snapshotFlow { drawer.progress <= 0.001f }.collect { closed ->
+                if (closed) resetTick++
+            }
+        }
+        val active by remember(drawer) { derivedStateOf { drawer.progress > 0.01f } }
+        if (active) {
+            val fullyOpen by remember(drawer) { derivedStateOf { drawer.progress >= 0.999f } }
+            com.example.expressivelauncher.ui.home.AppLibraryOverlay(
+                apps = apps,
+                onDismiss = { drawer.animateTo(0f, spatial) },
+                onLaunch = { app, rect -> launchApp(app, rect) },
+                onMenu = { app, rect -> holdApp(app, rect) },
+                focusSearchSignal = searchRequest,
+                autoFocusSearch = autoKeyboard && fullyOpen,
+                resetSignal = resetTick,
+                active = active,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = drawer.progress.coerceIn(0f, 1f)
+                    }
+                    .nestedScroll(connection),
+            )
+        }
+        return
+    }
     // Expressive: меню — насыщенный тон акцента (между тёмным и светлым фиксированными тонами), подписи светлые
     val ac = accentColors()
     val surface = if (accent) ac.sheet else cs.surfaceContainer
@@ -499,9 +530,10 @@ private fun PickedBar(count: Int, onAdd: () -> Unit, onClear: () -> Unit) {
         shape = RoundedCornerShape(36.dp),
         color = cs.surfaceContainerHighest,
         glassAlpha = 0.74f,
+        solidAlpha = 1f,
         overBlur = true,
         elevation = 8.dp,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth().accentGlow(RoundedCornerShape(36.dp))
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth()
             // Касания по панели не должны доходить до значков под ней
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
     ) {

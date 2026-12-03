@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -18,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.example.expressivelauncher.R
 import com.example.expressivelauncher.data.DesktopPlugins
@@ -59,32 +62,65 @@ fun PluginsPage() {
         }
     }
 
-    Text(stringResource(R.string.desktop_plugins_description), style = MaterialTheme.typography.bodyMedium)
+    SettingsSection(null) {
+        GroupItem {
+            Text(
+                stringResource(R.string.desktop_plugins_description),
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
     if (importing) {
-        Text(stringResource(R.string.plugins_loading))
+        SettingsSection(null) {
+            GroupItem {
+                Text(stringResource(R.string.plugins_loading), Modifier.padding(16.dp))
+            }
+        }
         return
     }
     if (plugins.size < DesktopPlugins.LIMIT) {
-        ActionItem(Icons.Rounded.FileOpen, stringResource(R.string.desktop_plugin_import), null, onClick = {
-            picker.launch(arrayOf("*/*"))
-        })
-    } else {
-        Text(stringResource(R.string.desktop_plugin_limit, DesktopPlugins.LIMIT))
-    }
-    for (plugin in plugins) key(plugin.id) {
-        ToggleItem(Icons.Rounded.Extension, plugin.name, null, plugin.enabled) {
-            store.setEnabled(plugin.id, it)
+        SettingsSection(stringResource(R.string.desktop_plugin_import)) {
+            ActionItem(Icons.Rounded.FileOpen, stringResource(R.string.desktop_plugin_import), null, onClick = {
+                picker.launch(arrayOf("*/*"))
+            })
         }
-        ToggleItem(
-            Icons.Rounded.TouchApp,
-            stringResource(R.string.desktop_plugin_touch),
-            stringResource(R.string.desktop_plugin_touch_hint),
-            plugin.interactive,
-            enabled = plugin.enabled,
-        ) { store.setInteractive(plugin.id, it) }
-        ActionItem(Icons.Rounded.Delete, stringResource(R.string.desktop_plugin_remove), plugin.name, onClick = {
-            store.remove(plugin.id)
-        })
+    } else {
+        SettingsSection(null) {
+            GroupItem {
+                Text(
+                    stringResource(R.string.desktop_plugin_limit, DesktopPlugins.LIMIT),
+                    Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
-    if (failed) Text(stringResource(R.string.desktop_plugin_error), color = MaterialTheme.colorScheme.error)
+    if (plugins.isNotEmpty()) SettingsSection(stringResource(R.string.set_plugins)) {
+        for (plugin in plugins) key(plugin.id) {
+            ToggleItem(Icons.Rounded.Extension, plugin.name, null, plugin.enabled) {
+                store.setEnabled(plugin.id, it)
+            }
+            ToggleItem(
+                Icons.Rounded.TouchApp,
+                stringResource(R.string.desktop_plugin_touch),
+                stringResource(R.string.desktop_plugin_touch_hint),
+                plugin.interactive,
+                enabled = plugin.enabled,
+            ) { store.setInteractive(plugin.id, it) }
+            ActionItem(Icons.Rounded.Delete, stringResource(R.string.desktop_plugin_remove), plugin.name, onClick = {
+                store.remove(plugin.id)
+            })
+        }
+    }
+    if (failed) SettingsSection(null) {
+        GroupItem {
+            Text(
+                stringResource(R.string.desktop_plugin_error),
+                Modifier.padding(16.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
 }

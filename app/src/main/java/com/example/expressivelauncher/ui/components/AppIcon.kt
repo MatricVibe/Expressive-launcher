@@ -1,5 +1,6 @@
 package com.example.expressivelauncher.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.graphics.shapes.toPath
 import com.example.expressivelauncher.data.AppIcon
@@ -57,9 +59,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.expressivelauncher.data.AppInfo
+import com.example.expressivelauncher.data.AppStyle
+import com.example.expressivelauncher.data.AppStyles
 import com.example.expressivelauncher.data.IconShape
 import com.example.expressivelauncher.data.GlassIconStyle
 import com.example.expressivelauncher.data.IconHighlight
+import android.os.Build
+import io.github.fletchmckee.liquid.liquid
 import com.example.expressivelauncher.ui.LocalBadges
 import com.example.expressivelauncher.ui.LocalRepo
 import com.example.expressivelauncher.ui.LocalSettings
@@ -113,13 +119,22 @@ class IconLook(
     val highlightStrength: Float = 0f,
     /** Ключ готового растра в [IconBitmaps]: одинаковый вид — один растр на всё приложение. */
     val cacheKey: String,
+    val themedForeground: Color? = null,
+    val tileBackground: Color = background,
+    val tileImage: ImageBitmap? = null,
 )
 
 /**
  * [glass] — тема Liquid Glass: стиль и блики берутся из её настроек. Значки из icon pack
  * получают те же блики и стили поверх своей картинки.
  */
-fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boolean = false): IconLook? {
+fun iconLook(
+    icon: AppIcon?,
+    settings: Settings,
+    colors: ColorScheme,
+    glass: Boolean = false,
+    appStyle: AppStyle? = null,
+): IconLook? {
     icon ?: return null
     val id = System.identityHashCode(icon)
     val highlight = if (glass) settings.glassIconHighlight else IconHighlight.OFF
@@ -127,7 +142,7 @@ fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boo
     val masked = !(icon.custom && !settings.iconThemeMask)
     val dark = colors.surface.luminance() < 0.5f
     val hl = "$highlight|$strength"
-    if (glass && settings.glassIconStyle != GlassIconStyle.NORMAL) {
+    if (glass && settings.glassIconStyle != GlassIconStyle.NORMAL && !settings.themedIcons) {
         val clear = settings.glassIconStyle == GlassIconStyle.CLEAR
         // Прозрачные: цветной логотип на светлом или тёмном стекле. Тонированные: монохромный глиф акцентного
         // цвета на тёмной (в светлой теме — светлой) тонированной плашке, как Tinted в iOS 26
@@ -153,9 +168,7 @@ fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boo
             cacheKey = "g$id|${settings.glassIconStyle}|${plate.toArgb()}|${glyph.toArgb()}|$hl",
         )
     }
-    // Одна настройка «Тематические значки»: приложение со своим тематическим (монохромным) значком показывает его,
-    // у остальных — синтезированный рисунок, а если его нет — сам значок, перекрашенный в те же два цвета.
-    // Раньше перекраска («Окрашивать все значки») была отдельной и другого цвета
+    // Без собственного монохромного слоя перекрашиваем исходный значок в два цвета.
     val themed = settings.themedIcons && icon.mono != null
     val duotone = settings.themedIcons && !themed
     // Цвета тематических значков — по «фиксированным» тонам палитры (одинаковым в светлой и тёмной теме), как у Pixel:
@@ -171,7 +184,8 @@ fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boo
         3 -> if (darkPlate) colors.onSecondaryFixedVariant else colors.secondaryFixed
         else -> com.example.expressivelauncher.ui.theme.themedIconColor(colors.primary, dark, mode)
     }
-    val themedBg = colorFor(settings.themedIconColors)
+    val customBg = appStyle?.themedBackground?.let { Color(it).copy(alpha = 1f) }
+    val themedBg = customBg ?: colorFor(settings.themedIconColors)
     // «Авто» — контрастный к фону рисунок, как раньше: иначе он может слиться с плашкой
     val autoFg = when (settings.themedIconColors) {
         0 -> if (darkPlate) colors.primaryFixed else colors.onPrimaryFixedVariant
@@ -179,21 +193,26 @@ fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boo
         else -> com.example.expressivelauncher.ui.theme.themedIconPair(colors.primary, dark, settings.themedIconColors).second
     }
     val fgMode = settings.themedIconFgColors
-    val themedFg = if (fgMode == THEMED_FG_AUTO) autoFg else colorFor(fgMode)
+    val defaultFg = if (fgMode == THEMED_FG_AUTO) autoFg else colorFor(fgMode)
+    val themedFg = appStyle?.themedForeground?.let { Color(it).copy(alpha = 1f) }
+        ?: if (customBg != null || defaultFg == themedBg) {
+            if (themedBg.luminance() > 0.179f) Color.Black else Color.White
+        } else defaultFg
     // Перекраска значка без тематической версии — в те же два цвета, что у тематических. Фон значка (то, чего в нём
     // больше, — по среднему цвету) становится плашкой, рисунок — цветом рисунка. Раньше светлый фон значка уходил в
     // цвет рисунка, и такие значки выглядели «вывернутыми» и другого цвета, чем остальные
     val iconLight = icon.accent != 0 && Color(icon.accent).luminance() > 0.45f
-    val duoBg = themedBg
-    val duoFg = themedFg
-    val duoDarkTo = if (iconLight) themedFg else themedBg
-    val duoLightTo = if (iconLight) themedBg else themedFg
+    val duoBase = if (icon.legacy || icon.custom) lerp(themedBg, themedFg, 0.45f) else themedBg
+    val duoDarkTo = if (iconLight) themedFg else duoBase
+    val duoLightTo = if (iconLight) duoBase else themedFg
     val bg = when {
         themed -> themedBg
-        duotone -> duoBg
+        duotone -> themedBg
         icon.legacy -> colors.surfaceContainerHighest
         else -> colors.surfaceVariant
     }
+    val tileBackground = if (settings.themedIcons || icon.legacy) bg else
+        (icon.backgroundColor ?: icon.accent.takeIf { it != 0 })?.let { Color(it) } ?: bg
     return IconLook(
         image = if (themed) icon.mono!! else icon.image,
         background = bg,
@@ -202,11 +221,14 @@ fun iconLook(icon: AppIcon?, settings: Settings, colors: ColorScheme, glass: Boo
             duotone -> duotoneFilter(duoDarkTo, duoLightTo)
             else -> null
         },
-        clip = masked,
+        clip = themed || duotone || masked,
         accent = if (themed || duotone) bg.toArgb() else icon.accent,
         highlight = highlight,
         highlightStrength = strength,
-        cacheKey = "n$id|$themed|$duotone|${bg.toArgb()}|${themedFg.toArgb()}|${duoFg.toArgb()}|$iconLight|$masked|$hl",
+        cacheKey = "n$id|$themed|$duotone|${bg.toArgb()}|${themedFg.toArgb()}|$iconLight|$masked|$hl",
+        themedForeground = themedFg.takeIf { settings.themedIcons },
+        tileBackground = tileBackground,
+        tileImage = icon.fg.takeIf { !themed && !duotone },
     )
 }
 
@@ -250,10 +272,22 @@ object IconBitmaps {
 }
 
 /** Кисти одного значка заданного размера: создаются в кэше отрисовки, а не на каждом кадре. */
-internal class IconPainter(private val look: IconLook, private val w: Float, private val h: Float, private val stroke: Float) {
+internal class IconPainter(
+    private val look: IconLook,
+    private val w: Float,
+    private val h: Float,
+    private val stroke: Float,
+    private val drawBackground: Boolean = true,
+) {
+    // В кэше храним одноканальные маски. Для фильтра BitmapShader нужен цветной растр с альфа-каналом.
+    private val bitmap = (if (drawBackground) look.image else look.tileImage ?: look.image).asAndroidBitmap().let { original ->
+        if (original.config != Bitmap.Config.ALPHA_8) original else
+            Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888).also {
+                android.graphics.Canvas(it).drawBitmap(original, 0f, 0f, null)
+            }
+    }
     private val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = look.background.toArgb() }
     private val image = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
-        val bitmap = look.image.asAndroidBitmap()
         if (look.clip) {
             shader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP).apply {
                 setLocalMatrix(android.graphics.Matrix().apply { setScale(w / bitmap.width, h / bitmap.height) })
@@ -283,9 +317,9 @@ internal class IconPainter(private val look: IconLook, private val w: Float, pri
     fun draw(c: android.graphics.Canvas, outline: android.graphics.Path) {
         if (!look.clip) {
             // Значок из icon pack без маски: своя форма, блики всё равно по маске темы
-            c.drawBitmap(look.image.asAndroidBitmap(), null, dst, image)
+            c.drawBitmap(bitmap, null, dst, image)
         } else {
-            c.drawPath(outline, bg)
+            if (drawBackground) c.drawPath(outline, bg)
             if (look.inset > 0f) {
                 val k = 1f - 2f * look.inset
                 c.save()
@@ -295,9 +329,11 @@ internal class IconPainter(private val look: IconLook, private val w: Float, pri
             } else {
                 c.drawPath(outline, image)
             }
-            gloss?.let { c.drawPath(outline, it) }
+            // На растянутой ячейке плашку и её кромку рисует сама ячейка: вторая обводка вокруг
+            // рисунка выглядела как «обводка приложения» внутри контура
+            if (drawBackground) gloss?.let { c.drawPath(outline, it) }
         }
-        rim?.let {
+        if (drawBackground) rim?.let {
             // Обводка целиком внутри значка: контур чуть уменьшается на толщину линии
             val k = 1f - stroke / w
             c.save()
@@ -315,19 +351,9 @@ internal class IconPainter(private val look: IconLook, private val w: Float, pri
  * [morph] — прогресс морфинга фигуры под пальцем; читается только при рисовании.
  */
 @Composable
-fun AppIconImage(
-    app: AppInfo,
-    size: Dp,
-    modifier: Modifier = Modifier,
-    showBadge: Boolean = true,
-    morph: (() -> Float)? = null,
-) {
+internal fun rememberAppIconLook(app: AppInfo, appStyle: AppStyle? = AppStyles.of(app.key)): IconLook? {
     val settings = LocalSettings.current
     val repo = LocalRepo.current
-    // Своя форма и размер этого приложения (настройка значка), иначе — общие
-    val appStyle = com.example.expressivelauncher.data.AppStyles.of(app.key)
-    val shape = (appStyle?.shape ?: settings.iconShape).toComposeShape()
-    val styleScale = appStyle?.scale ?: 1f
     val epoch = repo.iconEpoch
     // Состояние привязано к ключу приложения; при смене темы старый значок остаётся, пока не готов новый
     var loaded by remember(app.key) { mutableStateOf(repo.cachedIcon(app)) }
@@ -335,18 +361,45 @@ fun AppIconImage(
     val icon = loaded
     val colors = MaterialTheme.colorScheme
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
-    // Тема Lite: формы значков под пальцем не морфятся
-    val pressMorph = if (spec.morph) morph else null
-    val look = remember(
+    return remember(
         icon, settings.themedIcons, settings.themedIconColors, settings.themedIconFgColors, settings.iconThemeMask, colors, spec.glass,
         settings.glassIconStyle, settings.glassIconHighlight, settings.glassHighlightStrength,
-        settings.colorSource, settings.seedColor,
-    ) { iconLook(icon, settings, colors, spec.glass) }
+        settings.colorSource, settings.seedColor, appStyle?.themedBackground, appStyle?.themedForeground,
+    ) { iconLook(icon, settings, colors, spec.glass, appStyle) }
+}
+
+@Composable
+fun AppIconImage(
+    app: AppInfo,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    showBadge: Boolean = true,
+    morph: (() -> Float)? = null,
+    look: IconLook? = rememberAppIconLook(app),
+    onTile: Boolean = false,
+) {
+    val settings = LocalSettings.current
+    val colors = MaterialTheme.colorScheme
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
+    val appStyle = AppStyles.of(app.key)
+    val styleScale = appStyle?.scale ?: 1f
+    val pressMorph = if (spec.morph) morph else null
     val iconShape = appStyle?.shape ?: settings.iconShape
+    val shape = iconShape.toComposeShape()
     val badge = if (showBadge && settings.showBadges) LocalBadges.current.value[app.packageName] ?: 0 else 0
     val density = androidx.compose.ui.platform.LocalDensity.current
     val px = with(density) { size.toPx() }
-    val key = look?.let { "${it.cacheKey}|$iconShape|${px.toInt()}x${px.toInt()}" }
+    val wallLiquid = LocalWallLiquid.current
+    val dark = colors.surface.luminance() < 0.5f
+    // Настоящее преломляющее стекло Liquid Glass для прозрачных значков (GlassIconStyle.CLEAR) на Android 13+!
+    val clearLiveGlass = spec.glass &&
+        settings.glassIconStyle == GlassIconStyle.CLEAR &&
+        !settings.themedIcons &&
+        !onTile &&
+        Build.VERSION.SDK_INT >= 33 &&
+        wallLiquid != null
+    val drawBackground = !onTile && !clearLiveGlass
+    val key = look?.let { "${it.cacheKey}|$iconShape|${px.toInt()}x${px.toInt()}|$drawBackground" }
     // Готовый растр рендерится в фоне (одним потоком по очереди): при прокрутке меню приложений главный поток
     // не ждёт видеокарту ради каждого нового значка. Пока растра нет, значок рисуется контуром, как раньше
     // Растр хранится вместе со своим ключом вида. Состояние produceState переживает смену ключа, и раньше
@@ -360,7 +413,7 @@ fun AppIconImage(
             IconBitmaps.get(k) ?: run {
                 val outline = shape.createOutline(androidx.compose.ui.geometry.Size(px, px), androidx.compose.ui.unit.LayoutDirection.Ltr, density)
                 val path = Path().apply { addOutline(outline) }.asAndroidPath()
-                val painter = IconPainter(l, px, px, with(density) { 1.dp.toPx() })
+                val painter = IconPainter(l, px, px, with(density) { 1.dp.toPx() }, drawBackground)
                 IconBitmaps.render(px.toInt(), px.toInt()) { painter.draw(it, path) }?.also { IconBitmaps.put(k, it) }
             }
         }
@@ -369,35 +422,90 @@ fun AppIconImage(
     // Растр от прошлого вида не показывается: пока новый не готов, значок рисуется контуром уже в новом стиле
     val ready = rendered?.takeIf { it.first == key }?.second
 
+    val isCornerShape = shape is androidx.compose.foundation.shape.CornerBasedShape
+    val clearPlateMod = if (clearLiveGlass && wallLiquid != null) {
+        val m = px.coerceAtLeast(1f)
+        val band = with(density) { 18.dp.toPx() }
+        val shift = with(density) { 10.dp.toPx() }
+        val rim = with(density) { 3.5.dp.toPx() }
+        val hl = settings.glassHighlightStrength.coerceIn(0.3f, 1.4f)
+        val highlightOn = settings.glassIconHighlight != IconHighlight.OFF
+        // Библиотека liquid умеет SDF только для CornerBasedShape; для произвольных фигур (цветок, печенье,
+        // клевер, ContinuousSquircle и др.) без clip и edge=0 она рисовала полностью квадратную рамку!
+        val liquidShape = when {
+            isCornerShape -> shape
+            iconShape == IconShape.CONTINUOUS -> RoundedCornerShape(percent = 28)
+            else -> CircleShape
+        }
+        val glintsBaseRim = when {
+            settings.glassIconHighlight == IconHighlight.FULL -> (0.48f * settings.glassHighlightStrength).coerceIn(0f, 0.8f)
+            !isCornerShape -> (0.24f * settings.glassHighlightStrength).coerceIn(0.06f, 0.45f)
+            else -> 0f
+        }
+        Modifier
+            .fillMaxSize()
+            .then(if (!isCornerShape) Modifier.clip(shape) else Modifier)
+            .liquid(wallLiquid) {
+                this.shape = liquidShape
+                frost = 0.dp
+                refraction = (band / m).coerceIn(0.08f, 0.45f)
+                curve = (shift / m).coerceIn(0.04f, 0.40f)
+                edge = if (isCornerShape && highlightOn) (rim / m * hl).coerceIn(0.01f, 0.18f) else 0f
+                dispersion = 0.22f
+                saturation = 1.12f
+                contrast = 1.06f
+                tint = (if (dark) Color(0xFF14161E) else Color.White).copy(alpha = if (dark) 0.18f else 0.24f)
+            }
+            .then(
+                if (highlightOn) {
+                    Modifier.cornerGlints(
+                        shape = shape,
+                        strength = settings.glassHighlightStrength,
+                        baseRim = glintsBaseRim,
+                    )
+                } else Modifier
+            )
+    } else null
+
+    val iconDrawMod = Modifier.drawWithCache {
+        val path = Path().apply { addOutline(shape.createOutline(this@drawWithCache.size, layoutDirection, this@drawWithCache)) }.asAndroidPath()
+        val w = this.size.width
+        val h = this.size.height
+        val l = look
+        val stroke = 1.dp.toPx()
+        val painter by lazy(LazyThreadSafetyMode.NONE) {
+            l?.let { IconPainter(it, w, h, stroke, drawBackground) }
+        }
+        val bitmap = ready
+        val morphPath = android.graphics.Path()
+        val morphMatrix = android.graphics.Matrix().apply { setScale(w, h) }
+        onDrawBehind {
+            if (l == null) return@onDrawBehind
+            val m = pressMorph?.invoke() ?: 0f
+            if (m <= 0.001f && bitmap != null) {
+                drawImage(bitmap)
+                return@onDrawBehind
+            }
+            val outline = if (m > 0.001f) {
+                morphPath.rewind()
+                ShapeMorphs.press(iconShape).toPath(m.coerceIn(0f, 1f), morphPath)
+                morphPath.transform(morphMatrix)
+                morphPath
+            } else path
+            drawIntoCanvas { painter?.draw(it.nativeCanvas, outline) }
+        }
+    }
+
     Box(
         modifier.size(size)
             .then(if (styleScale != 1f) Modifier.graphicsLayer { scaleX = styleScale; scaleY = styleScale } else Modifier)
-            .drawWithCache {
-            val path = Path().apply { addOutline(shape.createOutline(this@drawWithCache.size, layoutDirection, this@drawWithCache)) }.asAndroidPath()
-            val w = this.size.width
-            val h = this.size.height
-            val l = look
-            val painter = l?.let { IconPainter(it, w, h, 1.dp.toPx()) }
-            val bitmap = ready
-            val morphPath = android.graphics.Path()
-            val morphMatrix = android.graphics.Matrix().apply { setScale(w, h) }
-            onDrawBehind {
-                if (painter == null) return@onDrawBehind
-                val m = pressMorph?.invoke() ?: 0f
-                if (m <= 0.001f && bitmap != null) {
-                    drawImage(bitmap)
-                    return@onDrawBehind
-                }
-                val outline = if (m > 0.001f) {
-                    morphPath.rewind()
-                    ShapeMorphs.press(iconShape).toPath(m.coerceIn(0f, 1f), morphPath)
-                    morphPath.transform(morphMatrix)
-                    morphPath
-                } else path
-                drawIntoCanvas { painter.draw(it.nativeCanvas, outline) }
-            }
-        },
+            .then(if (clearPlateMod == null) iconDrawMod else Modifier),
     ) {
+        if (clearPlateMod != null) {
+            // Стеклянная подложка обрезается по точной форме отдельно, чтобы не срезать бейдж уведомлений
+            Box(clearPlateMod)
+            Box(Modifier.matchParentSize().then(iconDrawMod))
+        }
         if (app.isWork) {
             Box(
                 Modifier

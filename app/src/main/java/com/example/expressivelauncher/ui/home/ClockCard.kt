@@ -33,10 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,13 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -64,13 +59,13 @@ import com.example.expressivelauncher.data.ClockAlign
 import com.example.expressivelauncher.data.ClockStyle
 import com.example.expressivelauncher.ui.LocalClockStyle
 import com.example.expressivelauncher.ui.LocalSettings
-import com.example.expressivelauncher.ui.settings.BlobBadge
+import com.example.expressivelauncher.ui.theme.LocalThemeSpec
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 
 @Composable
-private fun rememberTime(refreshKey: Int): Pair<Date, Boolean> {
+internal fun rememberTime(refreshKey: Int): Pair<Date, Boolean> {
     val context = LocalContext.current
     var now by remember { mutableStateOf(Date()) }
     // 12/24-часовой режим — тоже состояние: система читается один раз в минуту, а не на каждую рекомпозицию
@@ -125,7 +120,20 @@ private fun rememberBattery(): State<Pair<Int, Boolean>> {
  * значков. Шрифт — выбранный в настройках. BIG — крупное время над строкой, COMPACT — время и справа дата.
  */
 @Composable
-fun ClockCard(style: ClockStyle, refreshKey: Int) {
+fun ClockCard(style: ClockStyle, refreshKey: Int, modifier: Modifier = Modifier) {
+    // Подложки нет во всех темах: время, дата и заряд читаются прямо на обоях, а цвет текста выбирается
+    // по их яркости — так часы не закрывают обои панелью
+    val light = com.example.expressivelauncher.ui.LocalWallpaperLight.current
+    ClockContent(
+        style, refreshKey,
+        ink = if (light) Color(0xFF1B1B1F) else Color.White,
+        glass = LocalThemeSpec.current.glass,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ClockContent(style: ClockStyle, refreshKey: Int, ink: Color, glass: Boolean, modifier: Modifier) {
     val s = LocalSettings.current
     val (now, is24) = rememberTime(refreshKey)
     // Локаль из конфигурации: при смене языка меняется и она, и композиция пересобирается
@@ -143,14 +151,17 @@ fun ClockCard(style: ClockStyle, refreshKey: Int) {
         ClockAlign.CENTER -> Alignment.CenterHorizontally
         ClockAlign.END -> Alignment.End
     }
-    val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     // Текст прямо на обоях: цвет по яркости обоев, на тёмных — мягкая тень
     val light = com.example.expressivelauncher.ui.LocalWallpaperLight.current
-    val ink = if (light) Color(0xFF1B1B1F) else Color.White
+    val theme = LocalThemeSpec.current
     val shadow = if (light) null else Shadow(Color.Black.copy(alpha = 0.4f), offset = Offset(0f, 2f), blurRadius = 10f)
-    val weight = if (glass) FontWeight.Light else FontWeight.Medium
+    val weight = when {
+        glass -> FontWeight.Light
+        theme.boldHeadlines -> FontWeight.Bold
+        else -> FontWeight.Medium
+    }
 
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         val info: @Composable () -> Unit = {
             if (s.showDate || showBattery) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val text = MaterialTheme.typography.titleMedium.copy(shadow = shadow)
@@ -173,7 +184,14 @@ fun ClockCard(style: ClockStyle, refreshKey: Int) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = horizontal, verticalArrangement = Arrangement.Center) {
                 RollingText(
                     time,
-                    LocalClockStyle.current.copy(fontSize = size, lineHeight = size * 1.05f, fontWeight = weight, letterSpacing = (-size.value * 0.025f).sp, shadow = shadow),
+                    LocalClockStyle.current.copy(
+                        fontSize = size,
+                        lineHeight = size * 1.05f,
+                        fontWeight = weight,
+                        letterSpacing = (-size.value * 0.025f).sp,
+                        fontFeatureSettings = "tnum",
+                        shadow = shadow,
+                    ),
                     ink,
                 )
                 info()
@@ -187,7 +205,14 @@ fun ClockCard(style: ClockStyle, refreshKey: Int) {
             ) {
                 RollingText(
                     time,
-                    LocalClockStyle.current.copy(fontSize = size, lineHeight = size * 1.05f, fontWeight = weight, letterSpacing = (-size.value * 0.025f).sp, shadow = shadow),
+                    LocalClockStyle.current.copy(
+                        fontSize = size,
+                        lineHeight = size * 1.05f,
+                        fontWeight = weight,
+                        letterSpacing = (-size.value * 0.025f).sp,
+                        fontFeatureSettings = "tnum",
+                        shadow = shadow,
+                    ),
                     ink,
                 )
                 info()

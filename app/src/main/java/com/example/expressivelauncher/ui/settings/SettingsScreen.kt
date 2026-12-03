@@ -13,6 +13,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.luminance
+import com.example.expressivelauncher.ui.theme.LocalThemeSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Android
@@ -106,6 +110,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButtonDefaults
@@ -174,7 +179,9 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.example.expressivelauncher.data.AppLanguage
 import com.example.expressivelauncher.data.PageTransition
@@ -200,6 +207,7 @@ enum class SettingsPage(
     ICON_THEMES(R.string.icon_themes, R.string.icon_themes_hint, Icons.Rounded.Style, ICONS),
     HOME_SCREEN(R.string.set_home, R.string.set_home_hint, Icons.Rounded.Dashboard, HOME),
     DRAWER(R.string.set_drawer, R.string.set_drawer_hint, Icons.Rounded.Apps, HOME),
+    LOCK_SCREEN(R.string.lock_screen_title, R.string.lock_screen_hint, Icons.Rounded.Lock, HOME),
     GESTURES(R.string.set_gestures, R.string.set_gestures_hint, Icons.Rounded.Gesture, HOME),
     HAPTICS(R.string.set_haptics, R.string.set_haptics_hint, Icons.Rounded.Vibration, HOME),
     BACKUP(R.string.set_backup, R.string.set_backup_hint, Icons.Rounded.Backup, HOME),
@@ -217,10 +225,14 @@ fun SettingsScreen(vm: LauncherViewModel, actions: HomeActions, onClose: () -> U
     BackHandler { page.parent?.let { page = it } ?: onClose() }
     val cs = MaterialTheme.colorScheme
     val fx = LocalFx.current
-    // Liquid Glass: настройки лежат на размытых обоях (окно размывает их, стол под настройками скрыт).
-    // Без размытия (Android ниже 12) фон плотнее, иначе текст читался бы на чётких обоях
     val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
-    val pageBg = if (glass) cs.surfaceContainer.copy(alpha = if (android.os.Build.VERSION.SDK_INT >= 31) 0.38f else 0.86f) else cs.surfaceContainer
+    val dark = cs.surface.luminance() < 0.5f
+    // Нормальный сплошной фон настроек (без просвечивающих обоев).
+    val pageBg = when {
+        !glass -> cs.surfaceContainer
+        dark -> Color(0xFF0B0C10)
+        else -> Color(0xFFF2F2F7)
+    }
     AnimatedContent(
         targetState = page,
         transitionSpec = {
@@ -235,20 +247,49 @@ fun SettingsScreen(vm: LauncherViewModel, actions: HomeActions, onClose: () -> U
         pageState.SaveableStateProvider(p.name) {
         val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         Scaffold(
-            modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+            modifier = if (glass) Modifier else Modifier.nestedScroll(scroll.nestedScrollConnection),
             containerColor = if (glass) Color.Transparent else cs.surfaceContainer,
             topBar = {
-                LargeFlexibleTopAppBar(
-                    title = { Text(stringResource(p.title), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium) },
-                    navigationIcon = {
-                        FilledTonalIconButton(onClick = { p.parent?.let { page = it } ?: onClose() }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.padding(start = 8.dp).then(with(com.example.expressivelauncher.ui.components.GlassControls) { Modifier.control() }), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = com.example.expressivelauncher.ui.components.glassContainer(MaterialTheme.colorScheme.secondaryContainer))) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.onb_back))
-                        }
-                    },
-                    colors = if (glass) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = cs.surfaceContainer.copy(alpha = 0.5f))
-                    else TopAppBarDefaults.topAppBarColors(containerColor = cs.surfaceContainer, scrolledContainerColor = cs.surfaceContainer),
-                    scrollBehavior = scroll,
-                )
+                if (glass) {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            Text(
+                                stringResource(p.title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (dark) Color.White else Color(0xFF1C1C1E),
+                            )
+                        },
+                        navigationIcon = {
+                            GlassBackButton(dark = dark, onClick = { p.parent?.let { page = it } ?: onClose() })
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent,
+                            scrolledContainerColor = pageBg,
+                        ),
+                    )
+                } else {
+                    val boldTitle = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.boldHeadlines
+                    LargeFlexibleTopAppBar(
+                        title = {
+                            Text(
+                                stringResource(p.title),
+                                maxLines = if (scroll.state.collapsedFraction > 0.5f) 1 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (boldTitle) FontWeight.SemiBold else null,
+                            )
+                        },
+                        navigationIcon = {
+                            FilledTonalIconButton(onClick = { p.parent?.let { page = it } ?: onClose() }, shapes = IconButtonDefaults.shapes(), modifier = Modifier.padding(start = 8.dp).then(with(com.example.expressivelauncher.ui.components.GlassControls) { Modifier.control() }), colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = com.example.expressivelauncher.ui.components.glassContainer(MaterialTheme.colorScheme.secondaryContainer))) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.onb_back))
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.surfaceContainer, scrolledContainerColor = cs.surfaceContainer),
+                        scrollBehavior = scroll,
+                    )
+                }
             },
         ) { padding ->
             Column(
@@ -269,6 +310,7 @@ fun SettingsScreen(vm: LauncherViewModel, actions: HomeActions, onClose: () -> U
                     SettingsPage.SEARCH_BAR -> SearchBarPage(vm)
                     SettingsPage.DRAWER -> DrawerPage(vm) { page = SettingsPage.HIDDEN }
                     SettingsPage.GESTURES -> GesturesPage(vm, actions)
+                    SettingsPage.LOCK_SCREEN -> LockScreenPage(vm, actions)
                     SettingsPage.HAPTICS -> HapticsPage(vm)
                     SettingsPage.BACKUP -> BackupPage(actions)
                     SettingsPage.PLUGINS -> PluginsPage()
@@ -311,6 +353,7 @@ private val searchIndex = listOf(
     R.string.haptics to SettingsPage.HAPTICS, R.string.haptic_strength to SettingsPage.HAPTICS, R.string.close_anim to SettingsPage.MOTION, R.string.drawer_style to SettingsPage.DRAWER, R.string.sort to SettingsPage.DRAWER,
     R.string.fast_scroller to SettingsPage.DRAWER, R.string.set_hidden to SettingsPage.DRAWER, R.string.search_position to SettingsPage.DRAWER,
     R.string.search_engine to SettingsPage.DRAWER, R.string.blur to SettingsPage.MOTION, R.string.opacity to SettingsPage.DRAWER,
+    R.string.lock_screen_title to SettingsPage.LOCK_SCREEN,
     R.string.swipe_up to SettingsPage.GESTURES, R.string.swipe_down to SettingsPage.GESTURES, R.string.double_tap to SettingsPage.GESTURES,
     R.string.export_layout to SettingsPage.BACKUP, R.string.import_layout to SettingsPage.BACKUP,
     R.string.set_plugins to SettingsPage.PLUGINS,
@@ -361,9 +404,9 @@ private fun MainPage(vm: LauncherViewModel, actions: HomeActions, onClose: () ->
         }
         return
     }
-    HeroCard(Blob.COOKIE_12, isDefault, actions::openDefaultLauncherSettings)
+    if (!isDefault) HeroCard(Blob.COOKIE_12, false, actions::openDefaultLauncherSettings)
     val groups = listOf(
-        R.string.cat_look to listOf(SettingsPage.THEMES, SettingsPage.COLORS, SettingsPage.MOTION, SettingsPage.FONTS, SettingsPage.ICONS, SettingsPage.HOME_SCREEN, SettingsPage.DRAWER),
+        R.string.cat_look to listOf(SettingsPage.THEMES, SettingsPage.COLORS, SettingsPage.MOTION, SettingsPage.FONTS, SettingsPage.ICONS, SettingsPage.HOME_SCREEN, SettingsPage.DRAWER, SettingsPage.LOCK_SCREEN),
         R.string.cat_behavior to listOf(SettingsPage.GESTURES, SettingsPage.HAPTICS),
         R.string.cat_other to listOf(SettingsPage.PLUGINS, SettingsPage.BACKUP, SettingsPage.ABOUT),
     )
@@ -393,45 +436,159 @@ private fun MainPage(vm: LauncherViewModel, actions: HomeActions, onClose: () ->
     }
 }
 
-/** Живой мини-экран: форма, размер иконок, цвета, док и часы берутся из текущих настроек. */
+/** Живой мини-экран: честно повторяет текущий рабочий стол (обои, часы, значки и док выбранной темы). */
 @Composable
 private fun LauncherPreview(s: Settings) {
     val cs = MaterialTheme.colorScheme
-    val shape = s.iconShape.toComposeShape()
-    val iconSize = (46 * s.iconScale).dp
-    val icons = listOf(
-        Triple(Icons.Rounded.Call, cs.primary, cs.onPrimary),
-        Triple(Icons.Rounded.Email, cs.secondary, cs.onSecondary),
-        Triple(Icons.Rounded.PhotoCamera, cs.tertiary, cs.onTertiary),
-        Triple(Icons.Rounded.MusicNote, cs.primaryContainer, cs.onPrimaryContainer),
+    val spec = LocalThemeSpec.current
+    val ac = com.example.expressivelauncher.ui.theme.accentColors()
+    val shape = s.iconShapeFor(spec.style).toComposeShape()
+    val iconSize = (40 * s.iconScale).coerceIn(30f, 48f).dp
+    val wall = com.example.expressivelauncher.ui.components.CustomWallpaper.image
+    val darkWall = wall != null || spec.glass || cs.surface.luminance() < 0.5f
+    val onWall = if (darkWall) Color.White else cs.onSurface
+    val labelShadow = if (darkWall) androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.45f), androidx.compose.ui.geometry.Offset(0f, 1f), 4f) else null
+    val fallbackBg = if (spec.glass) {
+        Brush.verticalGradient(listOf(Color(0xFF141D2E), Color(0xFF1E3250), Color(0xFF111827)))
+    } else {
+        Brush.verticalGradient(listOf(cs.surfaceContainerHighest, cs.surfaceContainerHigh))
+    }
+    val sampleIcons = listOf(
+        Triple(Icons.Rounded.Call, Color(0xFF2E7D32), "Phone"),
+        Triple(Icons.Rounded.Email, Color(0xFF1565C0), "Mail"),
+        Triple(Icons.Rounded.PhotoCamera, Color(0xFF455A64), "Camera"),
+        Triple(Icons.Rounded.MusicNote, Color(0xFFC2185B), "Music"),
     )
+    val previewShape = RoundedCornerShape(24.dp)
     Box(
-        Modifier.fillMaxWidth().height(250.dp).padding(10.dp).clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(cs.primaryContainer, cs.tertiaryContainer.copy(alpha = 0.85f), cs.secondaryContainer))),
+        Modifier
+            .fillMaxWidth()
+            .height(236.dp)
+            .padding(10.dp)
+            .clip(previewShape)
+            .background(fallbackBg)
+            .border(1.dp, cs.outlineVariant.copy(alpha = 0.45f), previewShape),
     ) {
-        Column(Modifier.padding(start = 18.dp, top = 14.dp)) {
-            if (s.clockStyle != ClockStyle.OFF) {
-                Row {
-                    Text("9:", style = MaterialTheme.typography.displayMedium, color = cs.onPrimaryContainer)
-                    Text("41", style = MaterialTheme.typography.displayMedium, color = cs.primary)
-                }
-            }
+        if (wall != null) {
+            Image(
+                wall,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.28f),
+                        0.5f to Color.Black.copy(alpha = 0.08f),
+                        1f to Color.Black.copy(alpha = 0.34f),
+                    ),
+                ),
+            )
         }
-        Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (s.showDock) 78.dp else 20.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            for ((icon, bg, fg) in icons) {
-                Box(Modifier.size(iconSize).clip(shape).background(bg), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = fg, modifier = Modifier.size(iconSize * 0.5f))
+            // Верхняя зона: часы с учётом стиля и выравнивания
+            val clockAlignment = when (s.clockAlign) {
+                ClockAlign.START -> Alignment.Start
+                ClockAlign.CENTER -> Alignment.CenterHorizontally
+                ClockAlign.END -> Alignment.End
+            }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = clockAlignment) {
+                if (s.clockStyle != ClockStyle.OFF) {
+                    val timeStyle = if (s.clockStyle == ClockStyle.BIG) {
+                        MaterialTheme.typography.headlineLarge
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    }
+                    Text(
+                        "12:30",
+                        style = timeStyle.copy(
+                            fontWeight = if (spec.glass) FontWeight.Light else FontWeight.Bold,
+                            shadow = labelShadow,
+                        ),
+                        color = onWall,
+                    )
+                }
+            }
+
+            // Нижняя зона: ряд значков + док в реальном стиле темы
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((icon, brandColor, _) in sampleIcons) {
+                        val tileBg = when {
+                            spec.glass -> Color.White.copy(alpha = 0.22f)
+                            s.themedIcons || spec.accentChrome -> if (spec.accentChrome) ac.field else cs.secondaryContainer
+                            else -> brandColor
+                        }
+                        val tileFg = when {
+                            spec.glass -> Color.White
+                            s.themedIcons || spec.accentChrome -> if (spec.accentChrome) ac.onField else cs.onSecondaryContainer
+                            else -> Color.White
+                        }
+                        Box(
+                            Modifier
+                                .size(iconSize)
+                                .clip(shape)
+                                .background(tileBg)
+                                .then(if (spec.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.42f), shape) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(icon, null, tint = tileFg, modifier = Modifier.size(iconSize * 0.50f))
+                        }
+                    }
+                }
+                if (s.showDock) {
+                    val dockR = minOf(s.dockRadius, 26).dp
+                    when {
+                        spec.accentChrome -> {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(dockR))
+                                    .background(ac.panel.copy(alpha = if (s.dockBackground) 0.96f else 0f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(ac.field)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Search, null, tint = ac.onField, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        spec.glass -> {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(dockR))
+                                    .background(Color.White.copy(alpha = if (s.dockBackground) 0.22f else 0f))
+                                    .then(if (s.dockBackground) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.42f), RoundedCornerShape(dockR)) else Modifier),
+                            )
+                        }
+                        else -> {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(dockR))
+                                    .background(cs.surfaceContainerHigh.copy(alpha = if (s.dockBackground) s.dockOpacity else 0f)),
+                            )
+                        }
+                    }
                 }
             }
         }
-        if (s.showDock) Box(
-            Modifier.align(Alignment.BottomCenter).padding(10.dp).fillMaxWidth().height(58.dp)
-                .clip(RoundedCornerShape(minOf(s.dockRadius, 29).dp))
-                .background(cs.surfaceContainer.copy(alpha = if (s.dockBackground) s.dockOpacity else 0f)),
-        )
     }
 }
 
@@ -610,8 +767,13 @@ private fun MotionPage(vm: LauncherViewModel, actions: HomeActions) {
         ToggleItem(Icons.Rounded.Waves, stringResource(R.string.wake_wave), stringResource(R.string.wake_wave_hint), s.wakeWave) { v -> upd { it.copy(wakeWave = v) } }
     }
     SettingsSection(stringResource(R.string.blur)) {
+        if (Build.VERSION.SDK_INT >= 31) {
+        }
         ToggleItem(Icons.Rounded.BlurOn, stringResource(R.string.blur), stringResource(R.string.blur_hint), s.blurBackground) { v -> upd { it.copy(blurBackground = v) } }
         SliderItem(Icons.Rounded.BlurOn, stringResource(R.string.blur_strength), s.blurStrength, 0.25f..2f, { "${(it * 100).roundToInt()}%" }, steps = 6) { v -> upd { it.copy(blurStrength = v) } }
+        if (com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.accentChrome) {
+            ToggleItem(Icons.Rounded.BlurOn, stringResource(R.string.blur_everywhere), stringResource(R.string.blur_everywhere_hint), s.blurEverywhere) { v -> upd { it.copy(blurEverywhere = v) } }
+        }
         // Картинку обоев Android отдаёт только с доступом ко всем файлам: без него док и панели размывают лишь значки
         if (Build.VERSION.SDK_INT >= 31 && !com.example.expressivelauncher.ui.components.WallpaperGlass.access.value) {
             val context = androidx.compose.ui.platform.LocalContext.current
@@ -930,6 +1092,7 @@ private fun GesturesPage(vm: LauncherViewModel, actions: HomeActions) {
         GestureAction.DRAWER to stringResource(R.string.gesture_drawer),
         GestureAction.SEARCH to stringResource(R.string.gesture_search),
         GestureAction.NOTIFICATIONS to stringResource(R.string.gesture_notifications),
+        GestureAction.RECENTS to stringResource(R.string.gesture_recents),
         GestureAction.LOCK to stringResource(R.string.gesture_lock),
         GestureAction.SETTINGS to stringResource(R.string.gesture_settings),
     )

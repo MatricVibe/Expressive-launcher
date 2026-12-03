@@ -4,9 +4,22 @@ package com.example.expressivelauncher.ui.home
 
 import com.example.expressivelauncher.ui.theme.accentColors
 import android.content.pm.ShortcutInfo
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.example.expressivelauncher.ui.components.LiquidSurface
+import com.example.expressivelauncher.ui.components.liquidPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +109,8 @@ import com.example.expressivelauncher.ui.LocalHaptics
 import com.example.expressivelauncher.ui.LocalFx
 import com.example.expressivelauncher.ui.LocalRepo
 import com.example.expressivelauncher.ui.LocalSettings
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import com.example.expressivelauncher.ui.components.HapticGroup
 import com.example.expressivelauncher.ui.components.HapticKind
 import com.example.expressivelauncher.ui.components.GlassPanel
@@ -103,20 +118,28 @@ import com.example.expressivelauncher.ui.components.ThemedSurface
 import com.example.expressivelauncher.ui.components.accentGlow
 import kotlin.math.roundToInt
 
-/** Размещает содержимое рядом с [anchor] (координаты окна): под ним, а если не помещается — над ним. */
+internal val LiquidDarkMenuColor = Color(0xFF1E1F26)
+
+/** Размещает содержимое рядом с [anchor] (координаты окна): под ним, а если не помещается — над ним, не залезая под вырез камеры и системные бары. */
 @Composable
 fun AnchoredBox(anchor: Rect, content: @Composable () -> Unit) {
-    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
-    val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.roundToPx() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val gap = with(density) { 8.dp.roundToPx() }
+    val margin = with(density) { 12.dp.roundToPx() }
+    val topSafe = WindowInsets.statusBars.getTop(density) + margin
+    val bottomSafe = WindowInsets.navigationBars.getBottom(density) + margin
     Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val availH = (constraints.maxHeight - topSafe - bottomSafe).coerceAtLeast(1)
         val placeable = measurables.first().measure(
-            Constraints(maxWidth = constraints.maxWidth - 2 * margin, maxHeight = constraints.maxHeight - 2 * margin)
+            Constraints(maxWidth = (constraints.maxWidth - 2 * margin).coerceAtLeast(1), maxHeight = availH)
         )
         layout(constraints.maxWidth, constraints.maxHeight) {
             val x = (anchor.center.x - placeable.width / 2f).roundToInt()
                 .coerceIn(margin, (constraints.maxWidth - placeable.width - margin).coerceAtLeast(margin))
-            val below = anchor.bottom + gap + placeable.height <= constraints.maxHeight - margin * 4
-            val y = (if (below) anchor.bottom + gap else anchor.top - gap - placeable.height).roundToInt().coerceAtLeast(margin)
+            val below = anchor.bottom + gap + placeable.height <= constraints.maxHeight - bottomSafe
+            val maxY = (constraints.maxHeight - bottomSafe - placeable.height).coerceAtLeast(topSafe)
+            val y = (if (below) anchor.bottom + gap else anchor.top - gap - placeable.height).roundToInt()
+                .coerceIn(topSafe, maxY)
             placeable.place(x, y)
         }
     }
@@ -131,12 +154,28 @@ fun <T : Any> AnimatedAnchoredMenu(target: T?, anchor: (T) -> Rect, screen: Size
     val a = anchor(shown)
     val origin = TransformOrigin((a.center.x / screen.width).coerceIn(0f, 1f), (a.center.y / screen.height).coerceIn(0f, 1f))
     val motion = MaterialTheme.motionScheme
+    val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     AnimatedVisibility(
         visible = target != null,
-        // Раскрывается из значка с лёгкой пружиной; закрывается коротко и без отскока — к нему уже не вернутся
-        enter = scaleIn(motion.defaultSpatialSpec(), initialScale = 0.6f, transformOrigin = origin) + fadeIn(motion.fastEffectsSpec()),
-        exit = scaleOut(androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.FastOutLinearInEasing), targetScale = 0.86f, transformOrigin = origin) +
-            fadeOut(androidx.compose.animation.core.tween(140)),
+        // В Liquid Glass — сочный упругий spring-морфинг прямо из значка приложения!
+        enter = if (glass) {
+            scaleIn(
+                androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = 390f),
+                initialScale = 0.48f,
+                transformOrigin = origin,
+            ) + fadeIn(androidx.compose.animation.core.tween(150))
+        } else {
+            scaleIn(motion.defaultSpatialSpec(), initialScale = 0.6f, transformOrigin = origin) + fadeIn(motion.fastEffectsSpec())
+        },
+        exit = if (glass) {
+            scaleOut(
+                androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutLinearInEasing),
+                targetScale = 0.78f,
+                transformOrigin = origin,
+            ) + fadeOut(androidx.compose.animation.core.tween(140))
+        } else {
+            scaleOut(motion.fastSpatialSpec(), targetScale = 0.84f, transformOrigin = origin) + fadeOut(motion.fastEffectsSpec())
+        },
     ) {
         AnchoredBox(a) { content(shown) }
     }
@@ -161,15 +200,18 @@ private fun ExpressiveMenu(groups: List<List<MenuEntry>>) {
     val filled = groups.filter { it.isNotEmpty() }
     val haptics = LocalHaptics.current
     val cs = MaterialTheme.colorScheme
+    val s = LocalSettings.current
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
+    val panelBlur = spec.accentChrome && s.blurEverywhere
     Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp, max = 280.dp), verticalArrangement = Arrangement.spacedBy(MenuGroupGap)) {
         filled.forEachIndexed { gi, entries ->
-            // Liquid Glass — стеклянные группы меню; в остальных темах сплошная поверхность по спецификации
+            // Liquid Glass — стеклянные группы меню; Expressive с «Размытие везде» — размытие прямо на самой панели меню
             ThemedSurface(
                 shape = menuGroupShape(gi, filled.size),
                 color = cs.surfaceContainerLow,
                 contentColor = cs.onSurface,
                 shadowElevation = 3.dp,
-                blurPanel = false,
+                blurPanel = panelBlur,
                 modifier = Modifier.fillMaxWidth().accentGlow(menuGroupShape(gi, filled.size)),
             ) {
                 Column(Modifier.padding(vertical = 4.dp, horizontal = 4.dp)) {
@@ -250,9 +292,71 @@ fun ItemMenu(
     onLaunchShortcut: (ShortcutInfo) -> Unit,
     onChangeIcon: (AppInfo) -> Unit,
     onSelect: (() -> Unit)? = null,
+    onResize: (() -> Unit)? = null,
+    onEditHome: (() -> Unit)? = null,
 ) {
     val repo = LocalRepo.current
+    val settings = LocalSettings.current
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
     val shortcuts = if (item.type == ItemType.APP && app != null) shortcutEntries(app, onLaunchShortcut, onDismiss) else emptyList()
+
+    if (spec.glass) {
+        val entries = buildList {
+            // Сверху красным: удалить приложение / убрать с экрана (как на скриншоте 3!)
+            if (item.type == ItemType.APP && app != null && !app.isSystem) {
+                add(MenuEntry(stringResource(R.string.menu_uninstall), Icons.Rounded.RemoveCircleOutline, destructive = true) { repo.uninstall(app); onDismiss() })
+            }
+            add(MenuEntry(stringResource(R.string.menu_remove), Icons.Rounded.Close, destructive = true) { vm.removeItem(item.id); onDismiss() })
+
+            when (item.type) {
+                ItemType.APP -> if (app != null) {
+                    add(MenuEntry(stringResource(R.string.menu_customize), Icons.Rounded.Tune) { AppCustomize.app = app; onDismiss() })
+                    if (onEditHome != null) {
+                        add(MenuEntry(stringResource(R.string.menu_edit_home), Icons.Rounded.Edit) { onEditHome() })
+                    }
+                    add(MenuEntry(stringResource(R.string.menu_app_info), Icons.Rounded.Info) { repo.openAppInfo(app, null); onDismiss() })
+                }
+                ItemType.FOLDER -> {
+                    add(MenuEntry(stringResource(R.string.menu_open), Icons.AutoMirrored.Rounded.OpenInNew) { onOpenFolder(item.id); onDismiss() })
+                    if (!item.inDock) add(
+                        MenuEntry(
+                            stringResource(if (item.largeFolder) R.string.folder_make_small else R.string.folder_make_large),
+                            Icons.Rounded.Tune,
+                        ) { vm.setFolderSize(item.id, !item.largeFolder); onDismiss() },
+                    )
+                    if (onEditHome != null) add(MenuEntry(stringResource(R.string.menu_edit_home), Icons.Rounded.Edit) { onEditHome() })
+                }
+                ItemType.WIDGET -> {
+                    if (onEditHome != null) add(MenuEntry(stringResource(R.string.menu_edit_home), Icons.Rounded.Edit) { onEditHome() })
+                }
+                ItemType.CLOCK -> if (onEditHome != null) {
+                    add(MenuEntry(stringResource(R.string.menu_edit_home), Icons.Rounded.Edit) { onEditHome() })
+                }
+            }
+            addAll(shortcuts)
+        }
+        val showSizeBar = item.type == ItemType.APP && !item.inDock && !settings.lockLayout
+        LiquidContextMenu(
+            entries = entries,
+            footer = if (showSizeBar) {
+                {
+                    AppSizeFooterBar(
+                        currentW = item.w,
+                        currentH = item.h,
+                        onPickSpan = { nw, nh ->
+                            val nx = item.x.coerceIn(0, (settings.columns - nw).coerceAtLeast(0))
+                            val ny = item.y.coerceIn(0, (settings.rows - nh).coerceAtLeast(0))
+                            vm.setItemBounds(item.id, nx, ny, nw, nh)
+                            onDismiss()
+                        },
+                        onCustomResize = onResize?.let { r -> { onDismiss(); r() } },
+                    )
+                }
+            } else null,
+        )
+        return
+    }
+
     val overrides = if (item.type == ItemType.APP && app != null) iconOverrideEntries(app, onChangeIcon, onDismiss) else emptyList()
     val main = buildList {
         when (item.type) {
@@ -276,6 +380,9 @@ fun ItemMenu(
                 add(MenuEntry(custom = { ResizeRow(h, { vm.resizeWidget(item.id, 0, -1) }, { vm.resizeWidget(item.id, 0, 1) }) }))
             }
             ItemType.CLOCK -> Unit
+        }
+        if (onResize != null) {
+            add(MenuEntry(stringResource(R.string.menu_resize), Icons.Rounded.Tune) { onDismiss(); onResize() })
         }
         if (onSelect != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)) {
             add(MenuEntry(stringResource(R.string.menu_select_more), Icons.Rounded.SelectAll) { onDismiss(); onSelect() })
@@ -314,7 +421,26 @@ fun DrawerAppMenu(
     onSelect: () -> Unit,
 ) {
     val repo = LocalRepo.current
+    val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
     val shortcuts = shortcutEntries(app, onShortcut, onDismiss)
+
+    if (spec.glass) {
+        val entries = buildList {
+            if (!app.isSystem) {
+                add(MenuEntry(stringResource(R.string.menu_uninstall), Icons.Rounded.RemoveCircleOutline, destructive = true) { repo.uninstall(app); onDismiss() })
+            }
+            if (!alreadyOnHome) add(MenuEntry(stringResource(R.string.menu_add_home), Icons.Rounded.Home) { vm.addApp(app); onAdded() })
+            add(MenuEntry(stringResource(R.string.menu_customize), Icons.Rounded.Tune) { AppCustomize.app = app; onDismiss() })
+            add(MenuEntry(stringResource(R.string.menu_hide), Icons.Rounded.VisibilityOff) {
+                vm.updateSettings { it.copy(hiddenApps = it.hiddenApps + app.key) }; onDismiss()
+            })
+            add(MenuEntry(stringResource(R.string.menu_app_info), Icons.Rounded.Info) { repo.openAppInfo(app, null); onDismiss() })
+            addAll(shortcuts)
+        }
+        LiquidContextMenu(entries = entries)
+        return
+    }
+
     val overrides = iconOverrideEntries(app, onChangeIcon, onDismiss)
     val main = buildList {
         if (!alreadyOnHome) add(MenuEntry(stringResource(R.string.menu_add_home), Icons.Rounded.Home) { vm.addApp(app); onAdded() })
@@ -329,6 +455,192 @@ fun DrawerAppMenu(
         listOf(MenuEntry(stringResource(R.string.menu_uninstall), Icons.Rounded.Delete, destructive = true) { repo.uninstall(app); onDismiss() })
     } else emptyList()
     ExpressiveMenu(listOf(shortcuts, main, danger))
+}
+
+/**
+ * Контекстное меню приложения в стиле Apple HIG iOS 26 Liquid Glass (скриншот 3):
+ * единая скруглённая матовая стеклянная карточка, которая сама вытягивается за пальцем (`liquidPress`),
+ * каждая строка внутри вытягивается при удержании (`liquidPress`), сверху красное удаление,
+ * внизу — панель переключения размеров плитки (1×1, 2×1, 1×2, 2×2).
+ */
+@Composable
+private fun LiquidContextMenu(
+    entries: List<MenuEntry>,
+    footer: (@Composable () -> Unit)? = null,
+) {
+    val haptics = LocalHaptics.current
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val bg = if (dark) LiquidDarkMenuColor else Color(0xFFF6F7FB)
+    val ink = if (dark) Color.White else Color(0xFF1C1C1E)
+    val danger = Color(0xFFFF3B30)
+    val shape = RoundedCornerShape(28.dp)
+
+    LiquidSurface(
+        shape = shape,
+        color = bg,
+        alpha = 0.66f,
+        frosted = true,
+        tintAlphaOverride = 0.64f,
+        shadow = true,
+        contentColor = ink,
+        modifier = Modifier
+            .width(236.dp)
+            .liquidPress(),
+    ) {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            entries.forEachIndexed { index, e ->
+                if (index > 0) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp)
+                            .height(0.6.dp)
+                            .background(ink.copy(alpha = 0.10f)),
+                    )
+                }
+                if (e.custom != null) {
+                    Box(Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) { e.custom.invoke() }
+                } else {
+                    val itemColor = if (e.destructive) danger else ink
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .liquidPress(subtle = true)
+                            .clickable {
+                                haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                e.onClick()
+                            }
+                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                e.image != null -> Image(e.image, null, Modifier.size(20.dp).clip(CircleShape))
+                                e.icon != null -> Icon(e.icon, null, tint = itemColor, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        Text(
+                            e.text,
+                            color = itemColor,
+                            fontSize = 15.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            if (footer != null) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                        .height(0.6.dp)
+                        .background(ink.copy(alpha = 0.10f)),
+                )
+                footer()
+            }
+        }
+    }
+}
+
+/** Нижняя панель выбора размера плитки в карточке меню (как 5 иконок внизу скриншота 3). */
+@Composable
+private fun AppSizeFooterBar(
+    currentW: Int,
+    currentH: Int,
+    onPickSpan: (Int, Int) -> Unit,
+    onCustomResize: (() -> Unit)?,
+) {
+    val haptics = LocalHaptics.current
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val ink = if (dark) Color.White else Color(0xFF1C1C1E)
+    val pillBg = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val options = listOf(
+            Triple(1, 1, 0),
+            Triple(2, 1, 1),
+            Triple(1, 2, 2),
+            Triple(2, 2, 3),
+        )
+        options.forEach { (w, h, kind) ->
+            val selected = currentW == w && currentH == h
+            Box(
+                Modifier
+                    .size(width = 42.dp, height = 38.dp)
+                    .liquidPress()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) pillBg else Color.Transparent)
+                    .clickable {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        onPickSpan(w, h)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                SizeGlyph(kind = kind, color = if (selected) ink else ink.copy(alpha = 0.52f))
+            }
+        }
+        if (onCustomResize != null) {
+            Box(
+                Modifier
+                    .size(width = 42.dp, height = 38.dp)
+                    .liquidPress()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        onCustomResize()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Tune, null, tint = ink.copy(alpha = 0.65f), modifier = Modifier.size(19.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SizeGlyph(kind: Int, color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val st = 1.6.dp.toPx()
+        val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+        when (kind) {
+            0 -> {
+                // 1×1 сетка 2×2 точек (как первая иконка на скриншоте 3)
+                val dot = size.width * 0.36f
+                val gap = size.width * 0.14f
+                val cr = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                drawRoundRect(color, Offset(0f, 0f), Size(dot, dot), cr)
+                drawRoundRect(color, Offset(dot + gap, 0f), Size(dot, dot), cr)
+                drawRoundRect(color, Offset(0f, dot + gap), Size(dot, dot), cr)
+                drawRoundRect(color, Offset(dot + gap, dot + gap), Size(dot, dot), cr)
+            }
+            1 -> {
+                // 2×1 широкая карточка
+                drawRoundRect(color, Offset(0f, size.height * 0.22f), Size(size.width, size.height * 0.56f), r, style = Stroke(st))
+                drawCircle(color, 1.5.dp.toPx(), Offset(size.width * 0.26f, size.height * 0.44f))
+            }
+            2 -> {
+                // 1×2 вертикальная карточка
+                drawRoundRect(color, Offset(size.width * 0.18f, 0f), Size(size.width * 0.64f, size.height), r, style = Stroke(st))
+                drawCircle(color, 1.5.dp.toPx(), Offset(size.width * 0.42f, size.height * 0.28f))
+            }
+            else -> {
+                // 2×2 большая карточка
+                drawRoundRect(color, Offset(0f, 0f), size, r, style = Stroke(st))
+                drawCircle(color, 1.8.dp.toPx(), Offset(size.width * 0.30f, size.height * 0.30f))
+            }
+        }
+    }
 }
 
 /** Сколько после открытия меню касание фона ещё не закрывает его. */
@@ -430,9 +742,11 @@ private fun AccentMenuButton(icon: ImageVector, text: String, index: Int, count:
     val isPressed by source.collectIsPressedAsState()
     val haptics = LocalHaptics.current
     val spatial = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.Dp>()
+    // Плавное скругление в капсулу внутри 36dp-контейнера (сохраняет концентричность углов, без «выламывания» рамки)
     val outer = 28.dp; val inner = 8.dp; val pressedCorner = 36.dp
     val top by animateDpAsState(if (isPressed) pressedCorner else if (index == 0) outer else inner, spatial, label = "top")
     val bottom by animateDpAsState(if (isPressed) pressedCorner else if (index == count - 1) outer else inner, spatial, label = "bottom")
+    val pressScale by animateFloatAsState(if (isPressed) 0.985f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "accentMenuScale")
     Surface(
         onClick = { haptics.play(HapticKind.CLICK, HapticGroup.TOUCH); onClick() },
         shape = RoundedCornerShape(
@@ -443,7 +757,7 @@ private fun AccentMenuButton(icon: ImageVector, text: String, index: Int, count:
         color = ac.field,
         contentColor = ac.onField,
         interactionSource = source,
-        modifier = modifier.fillMaxWidth().height(72.dp),
+        modifier = modifier.fillMaxWidth().height(72.dp).graphicsLayer { scaleX = pressScale; scaleY = pressScale },
     ) {
         Row(
             Modifier.padding(horizontal = 24.dp),
